@@ -1,61 +1,81 @@
-using System.Drawing;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using DeskManager.Services;
 
 namespace DeskManager.Helpers;
 
+/// Loads shell icons and thumbnails off the UI thread.
 public static class IconHelper
 {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-    private struct SHFILEINFO
+    private static readonly BlockingCollection<Action> Queue = [];
+
+    static IconHelper()
     {
-        public IntPtr hIcon;
-        public int iIcon;
-        public uint dwAttributes;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string szDisplayName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)]
-        public string szTypeName;
+        var thread = new Thread(() => { foreach (var job in Queue.GetConsumingEnumerable()) job(); }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
     }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Auto)]
-    private static extern IntPtr SHGetFileInfo(
-        string pszPath, uint dwFileAttributes,
-        ref SHFILEINFO psfi, uint cbFileInfo, uint uFlags);
-
-    [DllImport("user32.dll")]
-    private static extern bool DestroyIcon(IntPtr hIcon);
-
-    private const uint SHGFI_ICON      = 0x000000100;
-    private const uint SHGFI_LARGEICON = 0x000000000;
-    private const uint SHGFI_SMALLICON = 0x000000001;
-
-    public static ImageSource? GetFileIcon(string path, bool large = true)
+    public static void Load(string path, int pixels, string tint, int strength, CancellationToken cancel, Action<ImageSource> done)
     {
+        var dispatcher = Application.Current.Dispatcher;
+        Queue.Add(() =>
+        {
+            if (cancel.IsCancellationRequested) return;
+            var image = GetImage(path, pixels);
+            if (image == null) return;
+            if (tint != "") image = Tint(image, ThemeService.Parse(tint), strength);
+            image.Freeze();
+            dispatcher.BeginInvoke(() => done(image));
+        });
+    }
+
+    private static BitmapSource? GetImage(string path, int pixels)
+    {
+        var hbitmap = IntPtr.Zero;
         try
         {
-            var info = new SHFILEINFO();
-            uint flags = SHGFI_ICON | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-            SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(info), flags);
-
-            if (info.hIcon == IntPtr.Zero)
-                return null;
-
-            var bitmap = Imaging.CreateBitmapSourceFromHIcon(
-                info.hIcon,
-                Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
-
-            DestroyIcon(info.hIcon);
-            bitmap.Freeze();
-            return bitmap;
+            SHCreateItemFromParsingName(path, IntPtr.Zero, typeof(IShellItemImageFactory).GUID, out var factory);
+            if (factory.GetImage(new SIZE { cx = pixels, cy = pixels }, 0, out hbitmap) != 0) return null;
+            return Imaging.CreateBitmapSourceFromHBitmap(hbitmap, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
         }
-        catch
+        catch (Exception e) when (e is COMException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             return null;
         }
+        finally
+        {
+            if (hbitmap != IntPtr.Zero) DeleteObject(hbitmap);
+        }
     }
+
+    private static BitmapSource Tint(BitmapSource source, Color color, int strength)
+    {
+        var bgra = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        int stride = bgra.PixelWidth * 4;
+        var pixels = new byte[stride * bgra.PixelHeight];
+        bgra.CopyPixels(pixels, stride, 0);
+        GridContent.Tint(pixels, color.R, color.G, color.B, strength);
+        return BitmapSource.Create(bgra.PixelWidth, bgra.PixelHeight, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SIZE { public int cx, cy; }
+
+    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItemImageFactory
+    {
+        [PreserveSig] int GetImage(SIZE size, int flags, out IntPtr hbitmap);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    private static extern void SHCreateItemFromParsingName(string path, IntPtr ctx,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid iid, out IShellItemImageFactory item);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr obj);
 }

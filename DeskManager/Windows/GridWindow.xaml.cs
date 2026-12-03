@@ -1,4 +1,6 @@
-using System.IO;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -6,1286 +8,677 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using DeskManager.Helpers;
 using DeskManager.Models;
 using DeskManager.Services;
-using WinForms = System.Windows.Forms;
-// Disambiguate WPF vs WinForms/Drawing types that share the same short name
-using DragEventArgs   = System.Windows.DragEventArgs;
-using KeyEventArgs    = System.Windows.Input.KeyEventArgs;
-using DragDropEffects = System.Windows.DragDropEffects;
-using Image           = System.Windows.Controls.Image;
-using Brushes         = System.Windows.Media.Brushes;
-using Cursors         = System.Windows.Input.Cursors;
-using DataObject      = System.Windows.DataObject;
-using DataFormats     = System.Windows.DataFormats;
-using Color           = System.Windows.Media.Color;
-using Button          = System.Windows.Controls.Button;
+using Screen = System.Windows.Forms.Screen;
 
 namespace DeskManager.Windows;
 
+public class GridItem(IconItemData data, string name) : INotifyPropertyChanged
+{
+    private ImageSource? _icon;
+
+    public IconItemData Data => data;
+    public string Name => name;
+    public double Opacity { get; } = ItemStorage.Exists(data.Path) ? 1 : 0.35;
+    public ImageSource? Icon
+    {
+        get => _icon;
+        set { _icon = value; PropertyChanged?.Invoke(this, new(nameof(Icon))); }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+
 public partial class GridWindow : Window
 {
-    // Static variable to track which window is being dragged with Ctrl
-    public static GridWindow? CurrentDragSource { get; set; }
+    // Window size = grid size + the transparent margin around it.
+    private const double ExtraWidth = 8, ExtraHeight = 12, MinWindowWidth = 140, MinWindowHeight = 100;
+    private const int MaxFolderItems = 500;
 
-    public GridData GridData { get; }
-
-    public bool IsCollapsed { get; private set; }
-
-    private GridData? _currentDisplayedGrid; // Track which grid's items are currently displayed (parent or child)
+    private static (GridWindow Window, GridItem Item)? _dragged;
 
     private readonly GridManager _manager;
-    private readonly FileStorageService _fileStorage = new();
-    private bool _isDeleting; // Guard against multiple delete attempts
-    private readonly FolderWatcherService _folderWatcher = new();
-    private HwndSource? _hwndSource;
-    private double _expandedHeight;
-    private DispatcherTimer? _autoSaveTimer;
-    private bool _hasPendingChanges;
-    private DispatcherTimer? _doubleClickTimer;
+    private readonly ObservableCollection<GridItem> _items = [];
+    private readonly DispatcherTimer _hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    private readonly DispatcherTimer _folderTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    private CancellationTokenSource _iconLoad = new();
+    private FileSystemWatcher? _watcher;
+    private GridData _active;
+    private string? _folder; // folder currently shown, may be below _active.FolderPath
+    private bool _pinned;    // opened by hand, so it stays open at the screen edge
+    private bool _menuOpen;
+    private bool _moving;
+    private Point? _titlePressedAt;
+    private Point _pressedAt;
 
-    private enum SnapEdge { None, Top, Bottom, Left, Right }
-    private SnapEdge _snapEdge = SnapEdge.None;
-    private bool _snapping;  // guard against recursive LocationChanged
-    private bool _isLayoutFlipped; // true when title bar is at bottom (top-snap expanded)
-    private bool _pinnedExpanded;  // true when user explicitly expanded (button or ExpandAll) — suppresses peek-collapse on MouseLeave
-    private DispatcherTimer? _peekTimer;   // polls cursor position for peek expand/collapse on snapped windows
-    private bool _wasMouseOver;            // last known hover state from peek poll
+    public GridData Root { get; }
+    private IntPtr Hwnd => new WindowInteropHelper(this).Handle;
+    private GridEdge Docked => Root.Edge ?? GridEdge.None;
+    private bool Vertical => Docked is GridEdge.Left or GridEdge.Right;
+    private double Scale => PresentationSource.FromVisual(this)?.CompositionTarget.TransformFromDevice.M11 ?? 1;
 
-    /// Win32 handle — used by GridManager for physical-pixel bounds.
-    public IntPtr Hwnd => new WindowInteropHelper(this).Handle;
-
-    public GridWindow(GridData data, GridManager manager)
+    public GridWindow(GridData root, GridManager manager)
     {
-        GridData = data;
+        Root = _active = root;
         _manager = manager;
-        // GridData stores "logical" height (window height minus 12px overhead for shadow/resize)
-        _expandedHeight = data.Height + 12;
-
         InitializeComponent();
+        ItemList.ItemsSource = _items;
+        (Left, Top, Width, Height) = (root.X, root.Y, root.Width + ExtraWidth, root.Height + ExtraHeight);
 
-        // Restore position & size
-        Left   = data.X;
-        Top    = data.Y;
-        Width  = data.Width + 8;        // +8 for drop shadow margin (4px each side)
-        Height = data.Collapsed ? 38 : data.Height + 12; // 38 = 30 title + 8 margin
-
-        // Validate window is within screen bounds
-        ValidateWindowPosition();
-
-        TitleLabel.Text = data.Title;
-
-        // Single click on the title text → rename
-        TitleLabel.MouseLeftButtonDown += (_, e) =>
+        _hoverTimer.Tick += (_, _) => FollowCursor();
+        _folderTimer.Tick += (_, _) => { _folderTimer.Stop(); ShowItems(); };
+        SourceInitialized += (_, _) =>
         {
-            // Only trigger if clicked directly on TitleLabel
-            var hitTest = VisualTreeHelper.HitTest(TitleLabel, e.GetPosition(TitleLabel));
-            if (hitTest == null)
-            {
-                e.Handled = true;
-                return; // Click was outside TitleLabel bounds
-            }
-
-            // Single click - start timer for rename (after 300ms if not another click)
-            if (_doubleClickTimer == null)
-            {
-                _doubleClickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
-                _doubleClickTimer.Tick += (_, _) =>
-                {
-                    _doubleClickTimer.Stop();
-                    System.Diagnostics.Debug.WriteLine("📝 Single-click - edit title");
-                    BeginEditTitle();
-                };
-            }
-
-            _doubleClickTimer.Stop();
-            _doubleClickTimer.Start();
-            e.Handled = true;
+            Win32Helper.MakeToolWindow(Hwnd);
+            HwndSource.FromHwnd(Hwnd)!.AddHook(WndProc);
+            Root.Edge ??= FindEdge(new Rect(Left, Top, Width, root.Collapsed ? 38 : Height));
+            PlaceForDisplay();
+            _pinned = !root.Collapsed;
+            _hoverTimer.IsEnabled = Docked != GridEdge.None;
+            Select(root);
+            ApplyLayer();
         };
-
-        if (data.Collapsed)
-            CollapseInstant();
-
-        if (data.FolderPath != null)
-            SetupFolderPortal(data.FolderPath);
-        else
-            LoadIcons(data.Items);
-
-        Loaded += OnLoaded;
+        Closed += (_, _) => { _hoverTimer.Stop(); _folderTimer.Stop(); _iconLoad.Cancel(); _watcher?.Dispose(); };
     }
 
-    // ─── Win32 Desktop Integration ─────────────────────────────────────────
+    // ─── Position and layer ─────────────────────────────────────────────────
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        var helper = new WindowInteropHelper(this);
-        _hwndSource = HwndSource.FromHwnd(helper.Handle);
-        _hwndSource?.AddHook(WndProc);
-
-        Win32Helper.MakeToolWindow(helper.Handle);
-        Win32Helper.SendToBottom(helper.Handle);
-
-        // Ensure empty hint is correctly displayed
-        RefreshEmptyHint();
-
-        // Magnetic snap: runs on every position change while dragging
-        LocationChanged += (_, _) => 
-        {
-            ApplyMagneticSnap();
-            ScheduleAutoSave();
-        };
-
-        // Auto-save on size changes
-        SizeChanged += (_, _) => ScheduleAutoSave();
-
-        // Peek handled via Win32 WM_MOUSEMOVE / WM_MOUSELEAVE in WndProc (reliable from app start)
-
-        // Setup auto-save timer (debounced, 1 second delay)
-        _autoSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _autoSaveTimer.Tick += (_, _) =>
-        {
-            if (_hasPendingChanges)
-            {
-                _autoSaveTimer.Stop();
-                FlushPositionToData();
-                _manager.SaveConfig();
-                _hasPendingChanges = false;
-            }
-        };
-        
-        // Initialize snap edge after first render — ActualWidth/ActualHeight are correct at Render priority
-        Dispatcher.BeginInvoke(() => InitializeSnapEdge(), System.Windows.Threading.DispatcherPriority.Render);
-    }
-
-
-
-    private void ScheduleAutoSave()
-    {
-        _hasPendingChanges = true;
-        if (_autoSaveTimer?.IsEnabled != true)
-            _autoSaveTimer?.Start();
-    }
+    public void ApplyLayer() => Win32Helper.SetLayer(Hwnd, _manager.Raised ? Win32Helper.HWND_TOPMOST : Win32Helper.HWND_BOTTOM);
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == Win32Helper.WM_WINDOWPOSCHANGING)
+        if (msg == Win32Helper.WM_WINDOWPOSCHANGING && !_manager.Raised)
         {
-            var wp = Marshal.PtrToStructure<Win32Helper.WINDOWPOS>(lParam);
-
-            // Always keep at HWND_BOTTOM (desktop level) unless already there
-            if (wp.hwndInsertAfter != Win32Helper.HWND_BOTTOM)
-            {
-                wp.flags &= ~Win32Helper.SWP_NOZORDER;
-                wp.hwndInsertAfter = Win32Helper.HWND_BOTTOM;
-                Marshal.StructureToPtr(wp, lParam, false);
-            }
+            var pos = Marshal.PtrToStructure<Win32Helper.WINDOWPOS>(lParam);
+            pos.flags &= ~Win32Helper.SWP_NOZORDER;
+            pos.hwndInsertAfter = Win32Helper.HWND_BOTTOM;
+            Marshal.StructureToPtr(pos, lParam, false);
+        }
+        else if (msg == Win32Helper.WM_MOVING)
+        {
+            var rect = Marshal.PtrToStructure<Win32Helper.RECT>(lParam);
+            Snap(ref rect);
+            Marshal.StructureToPtr(rect, lParam, false);
+            Win32Helper.GetCursorPos(out var cursor);
+            var target = _manager.TabTargetAt(this, cursor);
+            _manager.HighlightTabTarget(target);
+            var bounds = new Rect(rect.Left * Scale, rect.Top * Scale, (rect.Right - rect.Left) * Scale, (rect.Bottom - rect.Top) * Scale);
+            _manager.ShowDockPreview(target == null ? DockedBar(FindEdge(bounds), bounds) : null);
+            handled = true;
+            return 1;
         }
         return IntPtr.Zero;
     }
 
-    // Called by GridManager before saving
-    public void FlushPositionToData()
+    /// Pulls the window onto screen edges and the edges of other grids.
+    private void Snap(ref Win32Helper.RECT r)
     {
-        GridData.X         = Left;
-        GridData.Y         = Top;
-        GridData.Collapsed = IsCollapsed;
-
-        if (!IsCollapsed)
+        var area = Screen.FromRectangle(System.Drawing.Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom)).WorkingArea;
+        var xs = new List<int>();
+        var ys = new List<int>();
+        foreach (var other in _manager.VisibleWindows.Where(w => w != this))
         {
-            GridData.Width  = ActualWidth  - 8;
-            GridData.Height = ActualHeight - 12;
+            Win32Helper.GetWindowRect(other.Hwnd, out var o);
+            xs.AddRange([o.Left, o.Right]);
+            ys.AddRange([o.Top, o.Bottom]);
+        }
+
+        // Screen edges pull from further away, because that is where grids dock.
+        int dx = Nearest([area.Left], [area.Right], r.Left, r.Right, 28), dy = Nearest([area.Top], [area.Bottom], r.Top, r.Bottom, 28);
+        if (dx == 0 && r.Left != area.Left && r.Right != area.Right) dx = Nearest(xs, xs, r.Left, r.Right, 9);
+        if (dy == 0 && r.Top != area.Top && r.Bottom != area.Bottom) dy = Nearest(ys, ys, r.Top, r.Bottom, 9);
+        r.Left += dx; r.Right += dx; r.Top += dy; r.Bottom += dy;
+
+        static int Nearest(List<int> startLines, List<int> endLines, int start, int end, int reach) =>
+            startLines.Select(l => l - start).Concat(endLines.Select(l => l - end)).Where(d => Math.Abs(d) < reach).OrderBy(Math.Abs).FirstOrDefault();
+    }
+
+    private Rect WorkArea()
+    {
+        var a = Screen.FromHandle(Hwnd).WorkingArea;
+        return new Rect(a.X * Scale, a.Y * Scale, a.Width * Scale, a.Height * Scale);
+    }
+
+    /// Uses the position saved for the connected monitors and makes sure the grid can be reached.
+    public void PlaceForDisplay()
+    {
+        if (Root.Places.TryGetValue(_manager.DisplayKey, out var place)) (Left, Top) = (place[0], place[1]);
+
+        var title = new System.Drawing.Rectangle((int)(Left / Scale), (int)(Top / Scale), (int)((Root.Width + ExtraWidth) / Scale), 30);
+        if (Screen.AllScreens.Any(s => { var r = System.Drawing.Rectangle.Intersect(s.WorkingArea, title); return r.Width > 40 && r.Height > 10; })) return;
+        var area = SystemParameters.WorkArea;
+        Left = area.Left + (area.Width - Root.Width) / 2;
+        Top = area.Top + (area.Height - Root.Height) / 2;
+    }
+
+    private GridEdge FindEdge(Rect bounds)
+    {
+        var area = WorkArea();
+        return bounds.Bottom >= area.Bottom - 6 ? GridEdge.Bottom
+             : bounds.Top <= area.Top + 6       ? GridEdge.Top
+             : bounds.Left <= area.Left + 6     ? GridEdge.Left
+             : bounds.Right >= area.Right - 6   ? GridEdge.Right
+             : GridEdge.None;
+    }
+
+    /// Where the rolled-up bar will be if the grid is dropped here.
+    private Rect? DockedBar(GridEdge edge, Rect bounds)
+    {
+        var area = WorkArea();
+        double width = Root.Width + ExtraWidth, height = Root.Height + ExtraHeight;
+        return edge switch
+        {
+            GridEdge.Top    => new Rect(bounds.X, area.Top, width, 34),
+            GridEdge.Bottom => new Rect(bounds.X, area.Bottom - 34, width, 34),
+            GridEdge.Left   => new Rect(area.Left, bounds.Y, 34, height),
+            GridEdge.Right  => new Rect(area.Right - 34, bounds.Y, 34, height),
+            _ => null
+        };
+    }
+
+    /// Grids at a screen edge open while the cursor is over them.
+    private void FollowCursor()
+    {
+        if (_moving || _menuOpen || TitleBox.IsVisible || FilterBox.IsKeyboardFocused || Mouse.Captured != null) return;
+        Win32Helper.GetCursorPos(out var cursor);
+        if (Root.Collapsed)
+        {
+            if (Win32Helper.WindowFromPoint(cursor) == Hwnd) SetCollapsed(false, pinned: false);
+        }
+        else if (!_pinned)
+        {
+            Win32Helper.GetWindowRect(Hwnd, out var rect);
+            if (!rect.Contains(cursor)) SetCollapsed(true, pinned: false);
         }
     }
 
-    /// Initialize snap edge on window load (fixes auto-collapse after restart)
-    private void InitializeSnapEdge()
+    public void SetCollapsed(bool collapsed, bool pinned)
     {
-        // Simulate LocationChanged to detect and set snap edge
-        var wa = SystemParameters.WorkArea;
-        const double threshold = 15;  // pixels
-
-        bool nearTop = Top <= wa.Top + threshold;
-        bool nearBottom = Top + ActualHeight >= wa.Bottom - threshold;
-        bool nearLeft = Left <= wa.Left + threshold;
-        bool nearRight = Left + ActualWidth >= wa.Right - threshold;
-
-        if (nearBottom) _snapEdge = SnapEdge.Bottom;
-        else if (nearTop) _snapEdge = SnapEdge.Top;
-        else if (nearLeft) _snapEdge = SnapEdge.Left;
-        else if (nearRight) _snapEdge = SnapEdge.Right;
-        else _snapEdge = SnapEdge.None;
-
-        // Activate window for mouse events to work properly
-        if (_snapEdge != SnapEdge.None)
-        {
-            Focus();
-        }
-
-        // Top-edge + collapsed on load: fix corner radius (CollapseInstant ran before snap was known)
-        if (_snapEdge == SnapEdge.Top && IsCollapsed)
-            TitleBarBorder.CornerRadius = new CornerRadius(0, 0, 8, 8);
-
-        UpdatePeekTimer();
-        System.Diagnostics.Debug.WriteLine($"🎯 Grid '{GridData.Title}' snap edge detected on load: {_snapEdge}");
+        _pinned = pinned;
+        Root.Collapsed = collapsed;
+        ApplyShape();
+        SaveGeometry();
     }
 
-    /// Start or stop the peek poll timer based on whether the window is currently snapped.
-    private void UpdatePeekTimer()
+    /// At a screen edge the title bar stays on that edge, so it never moves away from the cursor.
+    /// On the left and right it stands upright.
+    private void ApplyShape()
     {
-        if (_snapEdge != SnapEdge.None)
+        bool open = !Root.Collapsed, locked = _manager.Config.LockGrids;
+        var edge = Docked;
+        double r = _manager.Config.Theme.CornerRadius, i = Math.Max(0, r - 1), bar = edge == GridEdge.None ? 38 : 34;
+
+        Body.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        ResizeEdges.Visibility = open && !locked ? Visibility.Visible : Visibility.Collapsed;
+        SizeLeft.Visibility   = edge == GridEdge.Left   ? Visibility.Collapsed : Visibility.Visible;
+        SizeRight.Visibility  = edge == GridEdge.Right  ? Visibility.Collapsed : Visibility.Visible;
+        SizeTop.Visibility    = edge == GridEdge.Top    ? Visibility.Collapsed : Visibility.Visible;
+        SizeBottom.Visibility = edge == GridEdge.Bottom ? Visibility.Collapsed : Visibility.Visible;
+        SizeCorner.Visibility = edge is GridEdge.Right or GridEdge.Bottom ? Visibility.Collapsed : Visibility.Visible;
+
+        DockPanel.SetDock(TitleBar, edge switch { GridEdge.Left => Dock.Left, GridEdge.Right => Dock.Right, GridEdge.Bottom => Dock.Bottom, _ => Dock.Top });
+        TitleBar.LayoutTransform = Vertical ? new RotateTransform(90) : Transform.Identity;
+        RollButton.Content = open ^ edge is GridEdge.Bottom or GridEdge.Left ? "\uE70E" : "\uE70D";
+
+        // The docked side sits flush against the screen edge.
+        Frame.Margin = new(edge == GridEdge.Left ? 0 : 4, edge == GridEdge.Top ? 0 : 4, edge == GridEdge.Right ? 0 : 4, edge == GridEdge.Bottom ? 0 : 4);
+        Frame.CornerRadius = edge switch
         {
-            if (_peekTimer == null)
+            GridEdge.Left => new(0, r, r, 0), GridEdge.Right => new(r, 0, 0, r),
+            GridEdge.Top => new(0, 0, r, r), GridEdge.Bottom => new(r, r, 0, 0), _ => new(r)
+        };
+        TitleBar.CornerRadius = (edge, open) switch
+        {
+            (GridEdge.None, true) => new(i, i, 0, 0),
+            (GridEdge.None, false) => new(i),
+            (_, true) => new(0),
+            (GridEdge.Left or GridEdge.Bottom, _) => new(i, i, 0, 0),
+            _ => new(0, 0, i, i)
+        };
+
+        double width  = open || !Vertical ? Root.Width + ExtraWidth : bar;
+        double height = open || Vertical ? Root.Height + ExtraHeight : bar;
+        var area = WorkArea();
+        Place(edge switch { GridEdge.Left => area.Left, GridEdge.Right => area.Right - width, _ => Left },
+              edge switch { GridEdge.Top => area.Top, GridEdge.Bottom => area.Bottom - height, _ => Top }, width, height);
+    }
+
+    /// Moves and resizes in one step, so grids on the right and bottom edge don't jump.
+    private void Place(double left, double top, double width, double height) =>
+        Win32Helper.MoveWindow(Hwnd, (int)Math.Round(left / Scale), (int)Math.Round(top / Scale), (int)Math.Round(width / Scale), (int)Math.Round(height / Scale), true);
+
+    public void SaveGeometry()
+    {
+        // Saved as if open, so the grid comes back on the same monitor.
+        var area = WorkArea();
+        Root.X = Docked == GridEdge.Right ? area.Right - Root.Width - ExtraWidth : Left;
+        Root.Y = Docked == GridEdge.Bottom ? area.Bottom - Root.Height - ExtraHeight : Top;
+        Root.Places[_manager.DisplayKey] = [Root.X, Root.Y];
+        _manager.SaveSoon();
+    }
+
+    private void Resize(object sender, DragDeltaEventArgs e)
+    {
+        var side = (string)((Thumb)sender).Tag;
+        double left = Left, top = Top, width = ActualWidth, height = ActualHeight;
+        if (side.Contains('R')) width = Math.Max(MinWindowWidth, width + e.HorizontalChange);
+        if (side.Contains('B')) height = Math.Max(MinWindowHeight, height + e.VerticalChange);
+        if (side == "L") { width = Math.Max(MinWindowWidth, width - e.HorizontalChange); left += ActualWidth - width; }
+        if (side == "T") { height = Math.Max(MinWindowHeight, height - e.VerticalChange); top += ActualHeight - height; }
+        Place(left, top, width, height);
+    }
+
+    private void ResizeDone(object sender, DragCompletedEventArgs e)
+    {
+        (Root.Width, Root.Height) = (ActualWidth - ExtraWidth, ActualHeight - ExtraHeight);
+        SaveGeometry();
+    }
+
+    // ─── Title bar and tabs ─────────────────────────────────────────────────
+
+    public bool TitleContains(Win32Helper.POINT point)
+    {
+        var p = TitleBar.PointFromScreen(new Point(point.X, point.Y));
+        return p.X >= 0 && p.Y >= 0 && p.X < TitleBar.ActualWidth && p.Y < TitleBar.ActualHeight;
+    }
+
+    public void SetTabTarget(bool on)
+    {
+        TitleBar.BorderBrush = (Brush)FindResource("Label");
+        TitleBar.BorderThickness = new Thickness(on ? 2 : 0);
+    }
+
+    public void Refresh() => Select(_manager.ActiveSpace.Grids.Contains(_active) && (_active == Root || _active.ParentGridId == Root.Id) ? _active : Root, keepFolder: true);
+
+    public void Select(GridData grid) => Select(grid, keepFolder: false);
+
+    private void Select(GridData grid, bool keepFolder)
+    {
+        if (!keepFolder || grid != _active || grid.FolderPath == null || _folder?.StartsWith(grid.FolderPath) != true)
+            _folder = grid.FolderPath;
+        _active = grid;
+        ApplyShape();
+        ShowTabs();
+        WatchFolder();
+        ShowItems();
+    }
+
+    private void ShowTabs()
+    {
+        TabBar.Children.Clear();
+        var tabs = GridTabs.Tabs(_manager.ActiveSpace, Root);
+        foreach (var grid in tabs)
+        {
+            bool filled = tabs.Count > 1 && grid == _active;
+            var text = new TextBlock
             {
-                _peekTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
-                _peekTimer.Tick += PeekPollTick;
-            }
-            _peekTimer.Start();
-        }
-        else
-        {
-            _peekTimer?.Stop();
-        }
-    }
+                Text = grid.Title, FontSize = 12, FontWeight = FontWeights.SemiBold, MaxWidth = tabs.Count > 1 ? 130 : 600,
+                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+            };
+            if (filled && grid.Color != null) text.Foreground = (Brush)FindResource("Ground");
+            else text.SetResourceReference(TextBlock.ForegroundProperty, "GridTextBrush");
 
-    private void PeekPollTick(object? sender, EventArgs e)
-    {
-        if (_snapEdge == SnapEdge.None) { _peekTimer?.Stop(); return; }
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            if (grid.Color != null && !filled)
+                content.Children.Add(new Border { Width = 4, Height = 14, CornerRadius = new(2), Margin = new(0, 0, 6, 0), Background = ThemeService.Brush(grid.Color) });
+            content.Children.Add(text);
 
-        Win32Helper.GetCursorPos(out var pt);
-        Win32Helper.GetWindowRect(Hwnd, out var rect);
-        bool isOver = rect.Contains(pt.X, pt.Y);
-
-        if (isOver == _wasMouseOver) return;
-        _wasMouseOver = isOver;
-
-        if (isOver && IsCollapsed)
-            Expand();
-        else if (!isOver && !IsCollapsed && !_pinnedExpanded)
-            Collapse();
-    }
-
-    // ─── Edge Snapping ──────────────────────────────────────────────────────
-
-    /// Runs after DragMove() — decides whether to snap+collapse.
-    private void CheckEdgeSnap()
-    {
-        var (waLeft, waTop, waRight, waBottom) = GetWorkArea();
-        const double px = 6;
-
-        bool nearLeft   = Left               <= waLeft   + px;
-        bool nearRight  = Left + ActualWidth >= waRight  - px;
-        bool nearTop    = Top                <= waTop    + px;
-        bool nearBottom = Top + ActualHeight >= waBottom - px;
-
-        // Priority: bottom > top > sides
-        if      (nearBottom) _snapEdge = SnapEdge.Bottom;
-        else if (nearTop)    _snapEdge = SnapEdge.Top;
-        else if (nearLeft)   _snapEdge = SnapEdge.Left;
-        else if (nearRight)  _snapEdge = SnapEdge.Right;
-        else                 _snapEdge = SnapEdge.None;
-
-        if (_snapEdge != SnapEdge.None && !IsCollapsed)
-            Collapse();
-
-        UpdatePeekTimer();
-    }
-
-    /// Runs on every LocationChanged — magnetic pull toward screen edges.
-    private void ApplyMagneticSnap()
-    {
-        if (_snapping || IsCollapsed) return;
-        _snapping = true;
-        try
-        {
-            var (waLeft, waTop, waRight, waBottom) = GetWorkArea();
-            const double magnet = 8;
-
-            if (Math.Abs(Left - waLeft)                  < magnet) Left = waLeft;
-            if (Math.Abs(Left + ActualWidth  - waRight)  < magnet) Left = waRight  - ActualWidth;
-            if (Math.Abs(Top  - waTop)                   < magnet) Top  = waTop;
-            if (Math.Abs(Top  + ActualHeight - waBottom) < magnet) Top  = waBottom - ActualHeight;
-        }
-        finally { _snapping = false; }
-    }
-
-    private (double waLeft, double waTop, double waRight, double waBottom) GetWorkArea()
-    {
-        var hwnd   = new WindowInteropHelper(this).Handle;
-        var screen = WinForms.Screen.FromHandle(hwnd);
-        var src    = PresentationSource.FromVisual(this);
-        double dX  = src?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
-        double dY  = src?.CompositionTarget?.TransformFromDevice.M22 ?? 1.0;
-        var wa     = screen.WorkingArea;
-        return (wa.Left * dX, wa.Top * dY, wa.Right * dX, wa.Bottom * dY);
-    }
-
-    private void ValidateWindowPosition()
-    {
-        // Get available work area
-        var (waLeft, waTop, waRight, waBottom) = GetWorkArea();
-        
-        // Check if window is completely outside screen bounds
-        bool tooLeft = Left + Width < waLeft + 20;
-        bool tooRight = Left > waRight - 20;
-        bool tooTop = Top + 30 < waTop + 20;
-        bool tooBottom = Top > waBottom - 20;
-        
-        if (tooLeft || tooRight || tooTop || tooBottom)
-        {
-            System.Diagnostics.Debug.WriteLine($"⚠️ Window '{GridData.Title}' was out of bounds. Resetting to center.");
-            // Reset to center of screen
-            Left = waLeft + (waRight - waLeft) / 2 - Width / 2;
-            Top = waTop + (waBottom - waTop) / 2 - Height / 2;
-        }
-    }
-
-    // ─── Title Bar ──────────────────────────────────────────────────────────
-
-    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ClickCount == 2)
-        {
-            // Only edit title if TitleLabel is visible (not in tab mode)
-            if (TitleLabel.Visibility == Visibility.Visible)
+            var tab = new Border
             {
-                BeginEditTitle();
-            }
-            e.Handled = true;
-            return;
+                Tag = grid, Child = content, CornerRadius = new(4), Padding = new(7, 2, 7, 3), Margin = new(0, 0, 2, 0),
+                Background = filled ? ThemeService.Brush(grid.Color ?? "#50808A94") : Brushes.Transparent,
+                Opacity = tabs.Count == 1 || filled ? 1 : 0.8
+            };
+            TabBar.Children.Add(tab);
         }
+    }
 
-        // Check if Ctrl is being held for grid-to-grid grouping
-        if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
-        {
-            CurrentDragSource = this;
-            var data = new DataObject("GridWindow", this);
-            DragDrop.DoDragDrop(this, data, DragDropEffects.Copy | DragDropEffects.Move);
-            CurrentDragSource = null;
-            e.Handled = true;
-            return;
-        }
+    private GridData? TabAt(RoutedEventArgs e)
+    {
+        for (var d = e.OriginalSource as DependencyObject; d != null && d != TabBar; d = VisualTreeHelper.GetParent(d))
+            if (d is Border { Tag: GridData grid }) return grid;
+        return null;
+    }
 
-        // Normal DragMove for repositioning (without Ctrl)
+    private void TitleBar_LeftDown(object sender, MouseButtonEventArgs e)
+    {
+        EndRename(true);
+        if (TabAt(e) is { } tab && tab != _active) Select(tab);
+        else if (e.ClickCount == 2) { BeginRename(); return; }
+        _titlePressedAt = PointToScreen(e.GetPosition(this));
+        TitleBar.CaptureMouse(); // a fast drag leaves the narrow bar before it counts as a drag
+    }
+
+    /// A click selects a tab. Only a real drag moves the grid.
+    private void TitleBar_Move(object sender, MouseEventArgs e)
+    {
+        if (_titlePressedAt is not { } start || _manager.Config.LockGrids) return;
+        var moved = PointToScreen(e.GetPosition(this)) - start;
+        if (moved.Length < 6) return;
+
+        TitleBar.ReleaseMouseCapture();
+        _moving = true;
+        Place(Left + moved.X * Scale, Top + moved.Y * Scale, ActualWidth, ActualHeight); // catch up with the cursor
         DragMove();
-        Win32Helper.SendToBottom(new WindowInteropHelper(this).Handle);
-        CheckEdgeSnap();
-        FlushPositionToData();
-        e.Handled = true;
+        _moving = false;
+
+        Win32Helper.GetCursorPos(out var cursor);
+        var target = _manager.TabTargetAt(this, cursor);
+        _manager.HighlightTabTarget(null);
+        _manager.ShowDockPreview(null);
+        if (target != null) { _manager.Group(target.Root, Root); return; }
+
+        Root.Edge = FindEdge(new Rect(Left, Top, ActualWidth, ActualHeight));
+        _hoverTimer.IsEnabled = Docked != GridEdge.None;
+        SetCollapsed(Docked != GridEdge.None || Root.Collapsed, pinned: false);
     }
 
-    private void TitleBar_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    private void TitleBar_LeftUp(object sender, MouseButtonEventArgs e) => TitleBar.ReleaseMouseCapture();
+
+    private void TitleBar_LostCapture(object sender, MouseEventArgs e) => _titlePressedAt = null;
+
+    private void TitleBar_RightUp(object sender, MouseButtonEventArgs e)
     {
-        // This is handled by the events above
+        if (TabAt(e) is { } tab && tab != _active) Select(tab);
+        OpenGridMenu();
     }
 
-    private void TitleBar_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    private void TitleBar_Wheel(object sender, MouseWheelEventArgs e)
     {
-        // Cleanup
+        var tabs = GridTabs.Tabs(_manager.ActiveSpace, Root);
+        int next = Math.Clamp(tabs.IndexOf(_active) - Math.Sign(e.Delta), 0, tabs.Count - 1);
+        if (tabs[next] != _active) Select(tabs[next]);
     }
 
-    private void TitleBar_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    private void Menu_Click(object sender, RoutedEventArgs e) => OpenGridMenu();
+
+    private void Roll_Click(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu();
-
-        AddMenuItem(menu, "Rename",         () => BeginEditTitle());
-        AddMenuItem(menu, "Link to Folder…", PickFolder);
-        if (GridData.FolderPath != null)
-            AddMenuItem(menu, "Unlink Folder", ClearFolder);
-
-        // Add "Ungroup" option if this grid has child grids
-        if (GridData.ChildGridIds.Count > 0)
-        {
-            menu.Items.Add(new Separator());
-            AddMenuItem(menu, "Ungroup", () =>
-            {
-                // Ungroup all child grids
-                var childIds = GridData.ChildGridIds.ToList();
-                foreach (var childId in childIds)
-                {
-                    var childGrid = _manager.FindGridById(childId);
-                    if (childGrid != null)
-                        _manager.UngroupGrid(childGrid);
-                }
-            });
-        }
-
-        menu.Items.Add(new Separator());
-        AddMenuItem(menu, "Delete Grid", ConfirmDelete);
-
-        menu.PlacementTarget = this;
-        menu.IsOpen = true;
-        e.Handled = true;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) _manager.ToggleRollUp();
+        else SetCollapsed(!Root.Collapsed, pinned: Root.Collapsed);
     }
 
-    private static void AddMenuItem(ContextMenu menu, string header, Action action)
+    public void BeginRename()
     {
-        var item = new MenuItem { Header = header };
-        item.Click += (_, _) => action();
-        menu.Items.Add(item);
-    }
-
-    // ─── Title Editing ──────────────────────────────────────────────────────
-
-    /// Called by GridManager after draw-create to immediately rename.
-    public void BeginEditTitlePublic() => BeginEditTitle();
-
-    private void BeginEditTitle()
-    {
-        TitleBox.Text = GridData.Title;
-        TitleLabel.Visibility = Visibility.Collapsed;
-        TitleBox.Visibility   = Visibility.Visible;
+        TitleBox.Text = _active.Title;
+        TabBar.Visibility = Visibility.Hidden;
+        TitleBox.Visibility = Visibility.Visible;
+        Win32Helper.Focus(Hwnd);
         TitleBox.Focus();
         TitleBox.SelectAll();
     }
 
-    private void CommitTitle()
+    private void EndRename(bool save)
     {
-        var text = TitleBox.Text.Trim();
-        if (!string.IsNullOrEmpty(text))
-        {
-            GridData.Title = text;
-            TitleLabel.Text = text;
-            _manager.SaveConfig();
-        }
-        TitleBox.Visibility   = Visibility.Collapsed;
-        TitleLabel.Visibility = Visibility.Visible;
+        if (!TitleBox.IsVisible) return;
+        TitleBox.Visibility = Visibility.Collapsed;
+        TabBar.Visibility = Visibility.Visible;
+        if (save && TitleBox.Text.Trim() is { Length: > 0 } title) _active.Title = title;
+        ShowTabs();
+        _manager.SaveSoon();
     }
 
     private void TitleBox_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter)  { CommitTitle(); e.Handled = true; }
-        if (e.Key == Key.Escape) { TitleBox.Visibility = Visibility.Collapsed; TitleLabel.Visibility = Visibility.Visible; }
+        if (e.Key is Key.Enter or Key.Escape) EndRename(e.Key == Key.Enter);
     }
 
-    private void TitleBox_LostFocus(object sender, RoutedEventArgs e) => CommitTitle();
+    private void TitleBox_LostFocus(object sender, RoutedEventArgs e) => EndRename(true);
 
-    private void ToggleCollapse()
+    // ─── Menus ──────────────────────────────────────────────────────────────
+
+    private void Open(ContextMenu menu)
     {
-        if (IsCollapsed)
-            Expand();
-        else
-            Collapse();
+        _menuOpen = true;
+        menu.Closed += (_, _) => _menuOpen = false;
+        menu.Open();
     }
 
-    // ─── Collapse / Expand ──────────────────────────────────────────────────
-
-    private int _collapseBtnClickCount;
-    private DispatcherTimer? _collapseBtnTimer;
-
-    private void CollapseBtn_Click(object sender, RoutedEventArgs e)
+    private void OpenGridMenu()
     {
-        _collapseBtnClickCount++;
-        
-        if (_collapseBtnTimer == null)
-        {
-            _collapseBtnTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
-            _collapseBtnTimer.Tick += (_, _) =>
-            {
-                _collapseBtnTimer.Stop();
-                
-                if (_collapseBtnClickCount == 2)
-                {
-                    // Double-click → toggle all grids (any open → collapse all, all closed → expand all)
-                    System.Diagnostics.Debug.WriteLine("🔘 Double-click on collapse button - toggling ALL grids");
-                    _manager.ToggleAllCollapse();
-                }
-                else
-                {
-                    // Single click → toggle only this grid
-                    System.Diagnostics.Debug.WriteLine("🔘 Single-click on collapse button - toggling this grid");
-                    if (IsCollapsed) { _pinnedExpanded = true;  Expand();   }
-                    else             { _pinnedExpanded = false; Collapse(); }
-                }
-                
-                _collapseBtnClickCount = 0;
-            };
-        }
-        
-        _collapseBtnTimer.Stop();
-        _collapseBtnTimer.Start();
-    }
-
-    // Flip title bar to bottom row (top-snap expanded) or restore to top (collapsed/normal)
-    private void FlipLayoutForTopSnap(bool flip)
-    {
-        if (flip == _isLayoutFlipped) return;
-        _isLayoutFlipped = flip;
-
-        if (flip)
-        {
-            Grid.SetRow(TitleBarBorder, 2);
-            TitleRow.Height             = new GridLength(0);
-            ResizeRow.Height            = new GridLength(30);
-            TitleBarBorder.CornerRadius = new CornerRadius(0, 0, 8, 8);
-        }
-        else
-        {
-            Grid.SetRow(TitleBarBorder, 0);
-            TitleRow.Height             = new GridLength(30);
-            ResizeRow.Height            = new GridLength(8);
-            TitleBarBorder.CornerRadius = new CornerRadius(8, 8, 0, 0);
-        }
-    }
-
-    private void Collapse()
-    {
-        _expandedHeight = ActualHeight;
-        CollapseInstant();
-    }
-
-    private void CollapseInstant()
-    {
-        IsCollapsed            = true;
-        _pinnedExpanded        = false;
-        ContentArea.Visibility = Visibility.Collapsed;
-        ResizeStrip.Visibility = Visibility.Collapsed;
-
-        // Restore normal layout before collapsing (title bar back to top)
-        if (_isLayoutFlipped)
-            FlipLayoutForTopSnap(false);
-
-        ResizeRow.Height  = new GridLength(0);
-        CollapseIcon.Text = "▸";
-        Height            = 38;
-
-        // Bottom-edge: slide the title strip to the very bottom of the screen
-        if (_snapEdge == SnapEdge.Bottom)
-        {
-            var (_, _, _, waBottom) = GetWorkArea();
-            Top = waBottom - 38;
-        }
-
-        // Top-edge: collapsed strip hangs down from screen edge → round bottom corners
-        if (_snapEdge == SnapEdge.Top)
-            TitleBarBorder.CornerRadius = new CornerRadius(0, 0, 8, 8);
-
-        GridData.Collapsed = true;
-    }
-
-    private void Expand()
-    {
-        IsCollapsed            = false;
-        ContentArea.Visibility = Visibility.Visible;
-        CollapseIcon.Text      = "▾";
-
-        double h = _expandedHeight > 50 ? _expandedHeight : GridData.Height + 12;
-        Height = h;
-
-        if (_snapEdge == SnapEdge.Top)
-        {
-            // Flip: title bar moves to bottom, content fills above it
-            FlipLayoutForTopSnap(true);
-            ResizeStrip.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            ResizeStrip.Visibility = Visibility.Visible;
-            ResizeRow.Height       = new GridLength(8);
-
-            if (_snapEdge == SnapEdge.Bottom)
-            {
-                var (_, _, _, waBottom) = GetWorkArea();
-                Top = waBottom - h;
-            }
-        }
-
-        GridData.Collapsed = false;
-    }
-
-    /// Public method to expand this grid (for ExpandAll functionality)
-    public void PublicExpand()
-    {
-        _pinnedExpanded = true;
-        Expand();
-    }
-
-    /// Public method to collapse this grid (for CollapseAll functionality)
-    public void PublicCollapse()
-    {
-        Collapse();
-    }
-    // ─── Remove Grid ───────────────────────────────────────────────────────
-
-    private void CloseBtn_Click(object sender, RoutedEventArgs e)
-    {
-        e.Handled = true;
-        ConfirmDelete();
-    }
-
-    private void ConfirmDelete()
-    {
-        if (_isDeleting) return;
-        _isDeleting = true;
-
-        // Expand so the overlay is visible (grid might be collapsed)
-        if (IsCollapsed) Expand();
-
-        DeleteConfirmOverlay.Visibility = Visibility.Visible;
-    }
-
-    private void DeleteConfirmYes_Click(object sender, RoutedEventArgs e)
-    {
-        DeleteConfirmOverlay.Visibility = Visibility.Collapsed;
-        _manager.DeleteGrid(this);
-    }
-
-    private void DeleteConfirmNo_Click(object sender, RoutedEventArgs e)
-    {
-        DeleteConfirmOverlay.Visibility = Visibility.Collapsed;
-        _isDeleting = false;
-    }
-
-    public void ForceClose()
-    {
-        try { _folderWatcher.Dispose(); } catch { }
-        try { _hwndSource?.RemoveHook(WndProc); } catch { }
-        Dispatcher.BeginInvoke(new Action(Close));
-    }
-
-    // ─── Resize ─────────────────────────────────────────────────────────────
-
-    private void RightThumb_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        Width = Math.Max(MinWidth, ActualWidth + e.HorizontalChange);
-    }
-
-    private void BottomThumb_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        if (!IsCollapsed)
-            Height = Math.Max(80, ActualHeight + e.VerticalChange);
-    }
-
-    private void CornerThumb_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        if (!IsCollapsed)
-        {
-            Width  = Math.Max(MinWidth, ActualWidth  + e.HorizontalChange);
-            Height = Math.Max(80,       ActualHeight + e.VerticalChange);
-            ScheduleAutoSave();
-        }
-    }
-
-    // ─── Icon Management ────────────────────────────────────────────────────
-
-    private void LoadIcons(List<IconItemData> items)
-    {
-        IconPanel.Children.Clear();
-        var itemsToRemove = new List<IconItemData>();
-        
-        foreach (var item in items)
-        {
-            // Validate that the file/folder still exists
-            if (!File.Exists(item.Path) && !Directory.Exists(item.Path))
-            {
-                System.Diagnostics.Debug.WriteLine($"⚠️ Item file not found on startup: {item.Path}");
-                itemsToRemove.Add(item);
-                continue;
-            }
-            
-            AppendIconControl(item);
-        }
-        
-        // Remove items that no longer exist
-        if (itemsToRemove.Count > 0)
-        {
-            System.Diagnostics.Debug.WriteLine($"🗑️ Removing {itemsToRemove.Count} missing items from grid");
-            foreach (var item in itemsToRemove)
-            {
-                if (_currentDisplayedGrid != null)
-                    _currentDisplayedGrid.Items.Remove(item);
-                else
-                    GridData.Items.Remove(item);
-            }
-            _manager.SaveConfig();
-        }
-        
-        RefreshEmptyHint();
-    }
-
-    private void AppendIconControl(IconItemData item, bool allowRemove = true)
-    {
-        var icon = IconHelper.GetFileIcon(item.Path, large: true);
-
-        var img = new Image
-        {
-            Source  = icon ?? MissingIcon(),
-            Width   = 32,
-            Height  = 32,
-            Stretch = Stretch.Uniform
-        };
-
-        var lbl = new TextBlock
-        {
-            Text                = item.Name,
-            Foreground          = Brushes.White,
-            FontSize            = 10,
-            TextWrapping        = TextWrapping.Wrap,
-            TextAlignment       = TextAlignment.Center,
-            MaxWidth            = 68,
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Center
-        };
-
-        var stack = new StackPanel
-        {
-            Cursor  = Cursors.Hand,
-            ToolTip = item.Path,
-        };
-        stack.Children.Add(img);
-        stack.Children.Add(lbl);
-
-        // ✕ remove button — visible on hover
-        var removeBtn = new Button
-        {
-            Content             = "✕",
-            Width               = 16,
-            Height              = 16,
-            FontSize            = 9,
-            Padding             = new Thickness(0),
-            Cursor              = Cursors.Hand,
-            Visibility          = Visibility.Collapsed,
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-            VerticalAlignment   = VerticalAlignment.Top,
-            Background          = new SolidColorBrush(Color.FromArgb(180, 200, 50, 50)),
-            Foreground          = Brushes.White,
-            BorderThickness     = new Thickness(0),
-            ToolTip             = "Entfernen",
-        };
-
-        // Wrap in a Grid so the ✕ can float top-right over the stack
-        var container = new Grid
-        {
-            Width  = 76,
-            Margin = new Thickness(4),
-        };
-        container.Children.Add(stack);
-        if (allowRemove) container.Children.Add(removeBtn);
-
-        // Hover: show/hide ✕
-        container.MouseEnter += (_, _) => removeBtn.Visibility = Visibility.Visible;
-        container.MouseLeave += (_, _) => removeBtn.Visibility = Visibility.Collapsed;
-
-        // ✕ click: remove from grid
-        removeBtn.Click += (_, _) =>
-        {
-            System.Diagnostics.Debug.WriteLine($"\n🗑️ REMOVE BUTTON CLICKED");
-            System.Diagnostics.Debug.WriteLine($"  Item Name: {item.Name}");
-            System.Diagnostics.Debug.WriteLine($"  Item Path: {item.Path}");
-            System.Diagnostics.Debug.WriteLine($"  Item OriginalPath: {item.OriginalPath}");
-            
-            // If file has an original path, move it back from storage
-            if (!string.IsNullOrEmpty(item.OriginalPath))
-            {
-                try
-                {
-                    System.Diagnostics.Debug.WriteLine($"  → Attempting restore to: {item.OriginalPath}");
-                    // Check if file exists in storage
-                    bool existsInStorage = File.Exists(item.Path) || Directory.Exists(item.Path);
-                    System.Diagnostics.Debug.WriteLine($"  → File exists in storage: {existsInStorage}");
-
-                    if (existsInStorage)
-                    {
-                        bool moveSuccess = _fileStorage.MoveFromStorage(item.Path, item.OriginalPath);
-                        System.Diagnostics.Debug.WriteLine($"  → MoveFromStorage returned: {moveSuccess}");
-                        
-                        if (moveSuccess)
-                        {
-                            bool nowAtDesktop = File.Exists(item.OriginalPath) || Directory.Exists(item.OriginalPath);
-                            System.Diagnostics.Debug.WriteLine($"  → File now at original path: {nowAtDesktop}");
-                            if (nowAtDesktop)
-                            {
-                                System.Diagnostics.Debug.WriteLine($"✅ Successfully restored to desktop: {item.OriginalPath}");
-                                // Refresh desktop to show newly added file
-                                Helpers.Win32Helper.RefreshDesktop();
-                            }
-                            else
-                            {
-                                System.Diagnostics.Debug.WriteLine($"❌ MoveFromStorage claimed success but file not at destination!");
-                            }
-                        }
-                        else
-                        {
-                            System.Diagnostics.Debug.WriteLine($"❌ MoveFromStorage failed/returned false");
-                        }
-                    }
-                    else
-                    {
-                        System.Diagnostics.Debug.WriteLine($"❌ File not found in storage at: {item.Path}");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"❌ Exception during restore: {ex.GetType().Name}: {ex.Message}");
-                }
-            }
-            // If it's a .lnk Windows shortcut, just remove from grid
-            else if (item.Path.StartsWith("::"))
-            {
-                System.Diagnostics.Debug.WriteLine($"Removing Shell object: {item.Path}");
-            }
-            else
-            {
-                System.Diagnostics.Debug.WriteLine($"  → No OriginalPath set (likely .lnk shortcut)");
-            }
-
-            GridData.Items.Remove(item);
-            IconPanel.Children.Remove(container);
-            RefreshEmptyHint();
-            _manager.SaveConfig();
-            System.Diagnostics.Debug.WriteLine($"✅ Item removed from grid\n");
-        };
-
-        // Double-click to launch
-        stack.MouseLeftButtonDown += (_, e) =>
-        {
-            if (e.ClickCount == 2) LaunchItem(item);
-        };
-
-        // Right-click context menu
-        stack.MouseRightButtonDown += (_, e) =>
-        {
-            e.Handled = true;
-            ShowIconMenu(item, container);
-        };
-
-        // Drag out of grid
-        stack.MouseMove += (_, e) =>
-        {
-            if (e.LeftButton == MouseButtonState.Pressed && e.Source == stack)
-            {
-                var data = new DataObject();
-                data.SetData(DataFormats.FileDrop, new[] { item.Path });
-                data.SetData("IsIconDrag", true); // Mark this as icon drag
-                DragDrop.DoDragDrop(stack, data, DragDropEffects.Copy | DragDropEffects.Move);
-            }
-        };
-
-        IconPanel.Children.Add(container);
-    }
-
-    private void ShowIconMenu(IconItemData item, FrameworkElement container)
-    {
+        var grid = _active;
         var menu = new ContextMenu();
-        AddMenuItem(menu, "Öffnen", () => LaunchItem(item));
-        if (GridData.FolderPath == null)
-        {
-            AddMenuItem(menu, "Aus Grid entfernen", () =>
-            {
-                System.Diagnostics.Debug.WriteLine($"\n🗑️ CONTEXT MENU: REMOVE FROM GRID");
-                System.Diagnostics.Debug.WriteLine($"  Item Name: {item.Name}");
-                System.Diagnostics.Debug.WriteLine($"  Item Path: {item.Path}");
-                System.Diagnostics.Debug.WriteLine($"  Item OriginalPath: {item.OriginalPath}");
-                
-                // If file has an original path, move it back from storage
-                if (!string.IsNullOrEmpty(item.OriginalPath))
-                {
-                    try
-                    {
-                        System.Diagnostics.Debug.WriteLine($"  → Attempting restore to: {item.OriginalPath}");
-                        // Check if file exists in storage
-                        bool existsInStorage = File.Exists(item.Path) || Directory.Exists(item.Path);
-                        System.Diagnostics.Debug.WriteLine($"  → File exists in storage: {existsInStorage}");
+        menu.Add("Rename", BeginRename, "\uE8AC");
 
-                        if (existsInStorage)
-                        {
-                            bool moveSuccess = _fileStorage.MoveFromStorage(item.Path, item.OriginalPath);
-                            System.Diagnostics.Debug.WriteLine($"  → MoveFromStorage returned: {moveSuccess}");
-                            
-                            if (moveSuccess)
-                            {
-                                bool nowAtDesktop = File.Exists(item.OriginalPath) || Directory.Exists(item.OriginalPath);
-                                System.Diagnostics.Debug.WriteLine($"  → File now at original path: {nowAtDesktop}");
-                                if (nowAtDesktop)
-                                {
-                                    System.Diagnostics.Debug.WriteLine($"✅ Successfully restored to: {item.OriginalPath}");
-                                    // Refresh desktop to show newly restored file
-                                    Helpers.Win32Helper.RefreshDesktop();
-                                }
-                                else
-                                {
-                                    System.Diagnostics.Debug.WriteLine($"❌ MoveFromStorage claimed success but file not at destination!");
-                                }
-                            }
-                            else
-                            {
-                                System.Diagnostics.Debug.WriteLine($"❌ MoveFromStorage failed/returned false");
-                            }
-                        }
-                        else
-                        {
-                            System.Diagnostics.Debug.WriteLine($"❌ File not found in storage at: {item.Path}");
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"❌ Exception during restore: {ex.GetType().Name}: {ex.Message}");
-                    }
-                }
-                else
-                {
-                    System.Diagnostics.Debug.WriteLine($"  → No OriginalPath set");
-                }
-                
-                GridData.Items.Remove(item);
-                IconPanel.Children.Remove(container);
-                RefreshEmptyHint();
-                _manager.SaveConfig();
-                System.Diagnostics.Debug.WriteLine($"✅ Item removed from grid\n");
-            });
+        var color = menu.Add("Label color", glyph: "\uE8EC");
+        color.Add("None", () => Change(() => grid.Color = null), isChecked: grid.Color == null);
+        color.AddColors(ThemeService.Colors, grid.Color, c => Change(() => grid.Color = c));
+
+        var tint = menu.Add("Icon tint", glyph: "\uE790");
+        tint.Add("Same as all grids", () => Change(() => grid.IconTint = null), isChecked: grid.IconTint == null);
+        tint.Add("Original colors", () => Change(() => grid.IconTint = ""), isChecked: grid.IconTint == "");
+        tint.AddColors(ThemeService.Colors, grid.IconTint, c => Change(() => grid.IconTint = c));
+
+        menu.Add("Hide names", () => Change(() => grid.HideNames = !grid.HideNames), "\uE8D2", grid.HideNames);
+
+        menu.Items.Add(new Separator());
+        if (grid.FolderPath == null)
+        {
+            var sort = menu.Add("Sort by", glyph: "\uE8CB");
+            foreach (var (mode, name) in SortNames)
+                sort.Add(name, () => Change(() => grid.Sort = mode), isChecked: grid.Sort == mode);
+            menu.Add("Add web link…", AddWebLink, "\uE71B");
+            menu.Add("Collect new files…", AskAutoCollect, "\uE896", isChecked: !string.IsNullOrEmpty(grid.AutoCollect));
+            menu.Add("Show a folder here…", PickFolder, "\uE8B7");
         }
-        menu.PlacementTarget = container;
-        menu.IsOpen = true;
+        else
+        {
+            menu.Add("Open in Explorer", () => _manager.Launch(_folder!), "\uE8A7");
+            menu.Add("Stop showing folder", () => Change(() => grid.FolderPath = null), "\uE8BB");
+        }
+
+        menu.Items.Add(new Separator());
+        if (Root.ChildGridIds.Count > 0)
+            menu.Add("Move tab to its own grid", () => _manager.Detach(grid, this), "\uE8A7");
+        menu.Add("Settings", _manager.OpenSettings, "\uE713");
+        menu.Add("Delete grid…", AskDelete, "\uE74D");
+        Open(menu);
     }
 
-    private static void LaunchItem(IconItemData item)
+    private void Change(Action change)
     {
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName        = item.Path,
-                UseShellExecute = true
-            });
-        }
-        catch { /* ignore */ }
+        change();
+        Refresh();
+        _manager.SaveSoon();
     }
 
-    // ─── Drag & Drop ────────────────────────────────────────────────────────
+    private static readonly (SortMode, string)[] SortNames =
+    [
+        (SortMode.Manual, "My own order"), (SortMode.Name, "Name"), (SortMode.MostUsed, "Most used"), (SortMode.LeastUsed, "Least used"),
+        (SortMode.RecentlyUsed, "Recently used"), (SortMode.Newest, "Newest"), (SortMode.Type, "Type")
+    ];
 
-    // Window-level handlers: catch drops anywhere on the grid, not just the WrapPanel.
-    // This is the fix for AllowsTransparency + external app drops (Explorer etc.)
-    private void Window_Drop(object sender, DragEventArgs e)
+    private void AddWebLink()
     {
-        // Ignore icon drag operations (they go to IconPanel_Drop)
-        if (e.Data.GetDataPresent("IsIconDrag"))
+        var address = AppDialog.Ask("Add web link", "Enter the address, for example github.com", "", "Add link");
+        if (string.IsNullOrEmpty(address)) return;
+        if (!address.Contains("://")) address = "https://" + address;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
         {
-            e.Handled = false;
+            _manager.Notify("That isn't a web address.");
             return;
         }
-
-        // Check if another GridWindow is being dropped via Ctrl+Drag
-        if (CurrentDragSource != null && CurrentDragSource.GridData.Id != GridData.Id)
-        {
-            _manager.GroupGrids(GridData, CurrentDragSource.GridData);
-            CurrentDragSource = null;
-            e.Handled = true;
-            e.Effects = DragDropEffects.Copy;
-            return;
-        }
-
-        // Check if another GridWindow is being dropped via DataObject
-        if (e.Data.GetDataPresent("GridWindow"))
-        {
-            if (e.Data.GetData("GridWindow") is GridWindow droppedWindow &&
-                droppedWindow.GridData.Id != GridData.Id)
-            {
-                _manager.GroupGrids(GridData, droppedWindow.GridData);
-            }
-            e.Handled = true;
-            return;
-        }
-
-        HandleFileDrop(e);
+        _manager.AddWebLink(_active, uri);
+        Refresh();
     }
 
-    private void Window_DragOver(object sender, DragEventArgs e)
+    private void AskAutoCollect()
     {
-        // Ignore icon drag operations
-        if (e.Data.GetDataPresent("IsIconDrag"))
-        {
-            e.Effects = DragDropEffects.None;
-            e.Handled = false;
-            return;
-        }
-
-        if (e.Data.GetDataPresent("GridWindow"))
-        {
-            // Another grid is being dragged over this one
-            e.Effects = DragDropEffects.Copy;
-            e.Handled = true;
-            return;
-        }
-
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop)
-            ? DragDropEffects.Copy
-            : DragDropEffects.None;
-        e.Handled = true;
-    }
-
-    private void IconPanel_Drop(object sender, DragEventArgs e) => HandleFileDrop(e);
-
-    private void IconPanel_DragOver(object sender, DragEventArgs e)
-    {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop)
-            ? DragDropEffects.Copy
-            : DragDropEffects.None;
-        e.Handled = true;
-    }
-
-    private void HandleFileDrop(DragEventArgs e)
-    {
-        System.Diagnostics.Debug.WriteLine($"HandleFileDrop called, DataFormats: {string.Join(", ", e.Data.GetFormats())}");
-        
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) 
-        {
-            System.Diagnostics.Debug.WriteLine("No FileDrop format found");
-            return;
-        }
-        
-        // Use the currently displayed grid (might be a tab child grid)
-        GridData targetGrid = _currentDisplayedGrid ?? GridData;
-        
-        if (targetGrid.FolderPath != null) return; // folder portals are read-only
-
-        var files = (string[])e.Data.GetData(DataFormats.FileDrop);
-        System.Diagnostics.Debug.WriteLine($"Files dropped: {string.Join(", ", files)}");
-        
-        foreach (var file in files)
-        {
-            System.Diagnostics.Debug.WriteLine($"Processing file: {file}");
-            
-            // Skip if already in grid
-            if (targetGrid.Items.Any(i => i.Path == file || i.OriginalPath == file))
-            {
-                System.Diagnostics.Debug.WriteLine($"Already in grid: {file}");
-                continue;
-            }
-
-            // Skip special paths (Recycle Bin, etc.)
-            if (file.StartsWith("::"))
-            {
-                System.Diagnostics.Debug.WriteLine($"Skipping Shell object: {file}");
-                continue;
-            }
-
-            // Verify file exists before adding
-            if (!File.Exists(file) && !Directory.Exists(file))
-            {
-                System.Diagnostics.Debug.WriteLine($"File doesn't exist: {file}");
-                continue;
-            }
-
-            // Move ALL files to storage (including .lnk shortcuts)
-            // This ensures they disappear from desktop
-            System.Diagnostics.Debug.WriteLine($"Moving to storage: {file}");
-            string pathToUse = _fileStorage.MoveToStorage(file);
-            System.Diagnostics.Debug.WriteLine($"Now at: {pathToUse}");
-
-            // VALIDATION: Make sure the file was actually moved to storage
-            // If pathToUse == file, the move failed - skip adding this item
-            if (pathToUse == file)
-            {
-                System.Diagnostics.Debug.WriteLine($"❌ FAILED TO MOVE TO STORAGE - SKIPPING: {file}");
-                System.Windows.MessageBox.Show(
-                    $"⚠️ Fehler beim Verschieben:\n{Path.GetFileName(file)}\n\nGrund:\n- Datei ist zu groß\n- OneDrive blockiert den Zugriff\n- Berechtigungsfehler\n\nDie Datei wird NICHT hinzugefügt.",
-                    "Verschiebungsfehler",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning
-                );
-                continue;
-            }
-
-            // Final verification: ensure the file actually exists at the new location
-            if (!File.Exists(pathToUse) && !Directory.Exists(pathToUse))
-            {
-                System.Diagnostics.Debug.WriteLine($"❌ CRITICAL: File moved but then disappeared: {pathToUse}");
-                System.Windows.MessageBox.Show(
-                    $"❌ KRITISCHER FEHLER:\n{Path.GetFileName(file)}\n\nDie Datei wurde gelöscht, konnte aber nicht gespeichert werden!\n\nBitte versuchen Sie es später erneut.",
-                    "Speicherfehler",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error
-                );
-                continue;
-            }
-
-            var item = new IconItemData
-            {
-                Name = Path.GetFileNameWithoutExtension(file),
-                Path = pathToUse,
-                OriginalPath = file  // Always store original path for restoration
-            };
-
-            targetGrid.Items.Add(item);
-            AppendIconControl(item);
-        }
-
-        RefreshEmptyHint();
-        _manager.SaveConfig();
-        e.Handled = true;
-    }
-
-    private void RefreshEmptyHint()
-    {
-        EmptyHint.Visibility = IconPanel.Children.Count == 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-    }
-
-    // ─── Folder Portal ──────────────────────────────────────────────────────
-
-    private void SetupFolderPortal(string path)
-    {
-        GridData.FolderPath = path;
-        TitleLabel.Text = GridData.Title + " \uD83D\uDCC2";
-        _folderWatcher.FolderChanged += RefreshPortal;
-        _folderWatcher.Watch(path);
-        RefreshPortal();
-    }
-
-    private void RefreshPortal()
-    {
-        Dispatcher.Invoke(() =>
-        {
-            if (GridData.FolderPath == null) return;
-
-            IconPanel.Children.Clear();
-            try
-            {
-                foreach (var entry in Directory.GetFileSystemEntries(GridData.FolderPath).Take(60))
-                {
-                    AppendIconControl(new IconItemData
-                    {
-                        Name = Path.GetFileName(entry),
-                        Path = entry
-                    }, allowRemove: false);
-                }
-            }
-            catch { /* folder gone */ }
-
-            RefreshEmptyHint();
-        });
+        var types = AppDialog.Ask("Collect new files",
+            "New desktop files of these types move into this grid. Leave it empty to turn this off.\nExample: pdf, docx, jpg", _active.AutoCollect ?? "");
+        if (types != null) Change(() => _active.AutoCollect = types == "" ? null : types);
     }
 
     private void PickFolder()
     {
-        var dlg = new WinForms.FolderBrowserDialog
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Choose a folder to show in this grid" };
+        if (dialog.ShowDialog() == true) Change(() => _active.FolderPath = dialog.FolderName);
+    }
+
+    private void AskDelete()
+    {
+        var text = _active.Items.Count == 0 ? "This grid is empty." : "Its files go back to where they came from.";
+        if (AppDialog.Confirm($"Delete \"{_active.Title}\"?", text, "Delete grid")) _manager.DeleteGrid(_active);
+    }
+
+    // ─── Content ────────────────────────────────────────────────────────────
+
+    private void ShowItems()
+    {
+        _iconLoad.Cancel();
+        _iconLoad = new CancellationTokenSource();
+        _items.Clear();
+        Resources["NameVisibility"] = _active.HideNames ? Visibility.Collapsed : Visibility.Visible;
+        Resources["ItemWidth"] = _manager.Config.Theme.IconSize + (_active.HideNames ? 16.0 : 38.0);
+        Hint.Text = "";
+        FolderBar.Visibility = _folder == null ? Visibility.Collapsed : Visibility.Visible;
+
+        if (_folder == null)
         {
-            Description        = "Select folder to link to this grid",
-            UseDescriptionForTitle = true
-        };
-
-        if (dlg.ShowDialog() == WinForms.DialogResult.OK)
-            SetupFolderPortal(dlg.SelectedPath);
-    }
-
-    private void ClearFolder()
-    {
-        _folderWatcher.Stop();
-        GridData.FolderPath = null;
-        GridData.Items.Clear();
-        TitleLabel.Text = GridData.Title;
-        IconPanel.Children.Clear();
-        RefreshEmptyHint();
-    }
-
-    // ─── Helpers ────────────────────────────────────────────────────────────
-
-    /// Fallback icon for files that have no shell icon.
-    private static ImageSource MissingIcon()
-    {
-        var bmp = new WriteableBitmap(32, 32, 96, 96, PixelFormats.Bgra32, null);
-        return bmp;
-    }
-
-    // ─── Tab Management (Grouped Grids) ─────────────────────────────────────
-
-    /// Refreshes the tab bar based on child grids
-    public void RefreshTabs()
-    {
-        TabBar.Children.Clear();
-
-        // Always show tabs if there are child grids
-        if (GridData.ChildGridIds.Count == 0)
-        {
-            TabBar.Visibility = Visibility.Collapsed;
-            TitleLabel.Visibility = Visibility.Visible;
-            return;
+            foreach (var item in Organizer.Sort(_active.Items, _active.Sort)) _items.Add(new GridItem(item, item.Name));
+            if (_items.Count == 0) Hint.Text = "Drop files here";
         }
-
-        // Add button for parent grid title first
-        var parentBtn = new Button
+        else
         {
-            Content = GridData.Title,
-            Padding = new Thickness(10, 4, 10, 4),
-            Margin = new Thickness(2, 0, 2, 0),
-            Background = _currentDisplayedGrid == null ? new SolidColorBrush(Color.FromArgb(180, 80, 80, 120)) : new SolidColorBrush(Color.FromArgb(80, 60, 60, 80)),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            Cursor = Cursors.Hand,
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        parentBtn.Click += (_, _) => ShowParentContent();
-        TabBar.Children.Add(parentBtn);
-
-        // Add separator
-        TabBar.Children.Add(new Separator 
-        { 
-            Background = new SolidColorBrush(Color.FromArgb(100, 255, 255, 255)),
-            Margin = new Thickness(4, 5, 4, 5),
-            Width = 1,
-            VerticalAlignment = VerticalAlignment.Stretch
-        });
-
-        // Add buttons for child grids
-        foreach (var childId in GridData.ChildGridIds)
-        {
-            var childGrid = _manager.FindGridById(childId);
-            if (childGrid == null) continue;
-
-            var isActive = _currentDisplayedGrid?.Id == childGrid.Id;
-            var button = new Button
+            UpButton.IsEnabled = _folder != _active.FolderPath;
+            FolderName.Text = new DirectoryInfo(_folder).Name;
+            try
             {
-                Content = childGrid.Title,
-                Padding = new Thickness(10, 4, 10, 4),
-                Margin = new Thickness(2, 0, 2, 0),
-                Background = isActive ? new SolidColorBrush(Color.FromArgb(180, 80, 80, 120)) : new SolidColorBrush(Color.FromArgb(80, 60, 60, 80)),
-                Foreground = Brushes.White,
-                BorderThickness = new Thickness(0),
-                Cursor = Cursors.Hand,
-                FontSize = 11,
-                FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-
-            button.Click += (_, _) => SwitchToTab(childGrid);
-            TabBar.Children.Add(button);
+                var paths = GridContent.ListFolder(_folder, FilterBox.Text);
+                foreach (var path in paths.Take(MaxFolderItems))
+                    _items.Add(new GridItem(new IconItemData { Path = path }, GridManager.DisplayName(path)));
+                if (paths.Count > MaxFolderItems) FolderName.Text += $" (first {MaxFolderItems} of {paths.Count})";
+                if (paths.Count == 0) Hint.Text = FilterBox.Text == "" ? "This folder is empty" : "No matching files";
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Hint.Text = "This folder isn't available right now";
+            }
         }
 
-        TabBar.Visibility = Visibility.Visible;
-        TitleLabel.Visibility = Visibility.Collapsed;
+        var theme = _manager.Config.Theme;
+        foreach (var item in _items)
+            IconHelper.Load(item.Data.Path, (int)(theme.IconSize / Scale), _active.IconTint ?? theme.IconTint, theme.TintStrength,
+                _iconLoad.Token, icon => item.Icon = icon);
     }
 
-    private void ShowParentContent()
+    private void WatchFolder()
     {
-        _currentDisplayedGrid = null; // Displaying parent
-        ContentArea.Visibility = Visibility.Visible;
-        LoadIcons(GridData.Items);
-        RefreshTabs(); // Update tab colors to show which is active
+        if (_watcher?.Path == _folder && _watcher != null) return;
+        _watcher?.Dispose();
+        _watcher = null;
+        if (!Directory.Exists(_folder)) return;
+
+        _watcher = new FileSystemWatcher(_folder);
+        FileSystemEventHandler changed = (_, _) => Dispatcher.BeginInvoke(() => { _folderTimer.Stop(); _folderTimer.Start(); });
+        _watcher.Created += changed;
+        _watcher.Deleted += changed;
+        _watcher.Renamed += (s, e) => changed(s, e);
+        _watcher.EnableRaisingEvents = true;
     }
 
-    /// Switches to display a child grid's items
-    public void SwitchToTab(GridData childGrid)
+    private void Navigate(string folder)
     {
-        _currentDisplayedGrid = childGrid;
-        ContentArea.Visibility = Visibility.Visible;
-        LoadIcons(childGrid.Items);
-        RefreshTabs(); // Update tab colors to show which is active
+        _folder = folder;
+        FilterBox.Text = "";
+        WatchFolder();
+        ShowItems();
     }
 
-    protected override void OnClosed(EventArgs e)
+    private void Up_Click(object sender, RoutedEventArgs e) => Navigate(Path.GetDirectoryName(_folder)!);
+
+    private void FilterBox_MouseDown(object sender, MouseButtonEventArgs e) { Win32Helper.Focus(Hwnd); FilterBox.Focus(); }
+
+    private void FilterBox_TextChanged(object sender, TextChangedEventArgs e) { _folderTimer.Stop(); _folderTimer.Start(); }
+
+    private static GridItem ItemOf(object sender) => (GridItem)((FrameworkElement)sender).DataContext;
+
+    private void OpenItem(GridItem item)
     {
-        _folderWatcher.Dispose();
-        _hwndSource?.RemoveHook(WndProc);
-        _hwndSource?.Dispose();
-        _autoSaveTimer?.Stop();
-        _doubleClickTimer?.Stop();
-        _collapseBtnTimer?.Stop();
-        _peekTimer?.Stop();
-        base.OnClosed(e);
+        if (_folder != null && Directory.Exists(item.Data.Path)) Navigate(item.Data.Path);
+        else
+        {
+            _manager.Open(item.Data);
+        }
+    }
+
+    private void Item_LeftDown(object sender, MouseButtonEventArgs e)
+    {
+        _pressedAt = e.GetPosition(this);
+        if (e.ClickCount == 2) OpenItem(ItemOf(sender));
+    }
+
+    private void Item_RightUp(object sender, MouseButtonEventArgs e)
+    {
+        var item = ItemOf(sender);
+        var menu = new ContextMenu();
+        menu.Add("Open", () => OpenItem(item), "\uE8E5");
+        if (_folder != null || item.Data.OriginalPath == null)
+            menu.Add("Show in Explorer", () => Process.Start("explorer.exe", $"/select,\"{item.Data.Path}\""), "\uE8B7");
+        if (_folder == null)
+        {
+            menu.Add("Rename", () =>
+            {
+                var name = AppDialog.Ask("Rename", "Changes the name shown in this grid, not the file.", item.Name);
+                if (!string.IsNullOrEmpty(name)) Change(() => item.Data.Name = name);
+            }, "\uE8AC");
+            menu.Items.Add(new Separator());
+            menu.Add(item.Data.OriginalPath == null || !ItemStorage.Exists(item.Data.Path) ? "Remove from grid" : "Move back to desktop",
+                () => { if (_manager.RemoveItem(_active, item.Data)) ShowItems(); }, "\uE7A7");
+        }
+        Open(menu);
+        e.Handled = true;
+    }
+
+    // ─── Drag and drop ──────────────────────────────────────────────────────
+
+    private void Item_Move(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || (e.GetPosition(this) - _pressedAt).Length < 6) return;
+        var item = ItemOf(sender);
+        var source = _active;
+
+        // Files that were never moved here must not be moved away from their folder either.
+        var effects = DragDropEffects.Copy | DragDropEffects.Link;
+        if (item.Data.OriginalPath != null) effects |= DragDropEffects.Move;
+
+        _dragged = _folder == null ? (this, item) : null;
+        DragDrop.DoDragDrop((DependencyObject)sender, new DataObject(DataFormats.FileDrop, new[] { item.Data.Path }), effects);
+        _dragged = null;
+
+        if (item.Data.OriginalPath != null && !ItemStorage.Exists(item.Data.Path) && source.Items.Remove(item.Data))
+            Change(() => { });
+    }
+
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = _folder != null || !e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.None
+            : e.AllowedEffects.HasFlag(DragDropEffects.Link) ? DragDropEffects.Link : DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        if (_folder != null || e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+
+        if (_dragged?.Window == this)
+        {
+            // Moving an icon by hand keeps what is on screen and switches to "My own order".
+            _active.Items = Organizer.Sort(_active.Items, _active.Sort);
+            _active.Sort = SortMode.Manual;
+        }
+        int index = (e.OriginalSource as FrameworkElement)?.DataContext is GridItem over ? _active.Items.IndexOf(over.Data) : _active.Items.Count;
+        if (_dragged is { } drag)
+        {
+            drag.Window._active.Items.Remove(drag.Item.Data);
+            _active.Items.Insert(Math.Min(index, _active.Items.Count), drag.Item.Data);
+            if (drag.Window != this) drag.Window.ShowItems();
+        }
+        else _manager.AddFiles(_active, files, index);
+        Change(() => { });
     }
 }

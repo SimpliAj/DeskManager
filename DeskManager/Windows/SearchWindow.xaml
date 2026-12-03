@@ -1,0 +1,45 @@
+<Window x:Class="DeskManager.Windows.SearchWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DeskManager search" Width="520" SizeToContent="Height" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" FontFamily="{StaticResource UiFont}" Foreground="{StaticResource Ink}"
+        PreviewKeyDown="OnKey" Deactivated="OnDeactivated">
+    <Border Background="{StaticResource Ground}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="10">
+        <StackPanel>
+            <DockPanel>
+                <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="16" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="8,0,4,0"/>
+                <TextBox x:Name="Box" FontSize="17" BorderThickness="0" BorderBrush="Transparent" Background="Transparent" TextChanged="Box_TextChanged"
+                         AutomationProperties.Name="Search your grids">
+                    <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Margin="7,6"/></ControlTemplate></TextBox.Template>
+                </TextBox>
+            </DockPanel>
+            <ListBox x:Name="Results" Background="Transparent" BorderThickness="0" Focusable="False" MouseLeftButtonUp="Results_Click"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" Foreground="{StaticResource Ink}">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="Focusable" Value="False"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <Border x:Name="Bd" CornerRadius="6" Padding="8,6" Background="Transparent"><ContentPresenter/></Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{StaticResource Raised}"/></Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <DockPanel>
+                            <Image Source="{Binding Item.Icon}" Width="28" Height="28" Margin="0,0,12,0"/>
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding Grid}" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                            <TextBlock Text="{Binding Item.Name}" FontSize="14" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </StackPanel>
+    </Border>
+</Window>

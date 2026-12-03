@@ -1,208 +1,66 @@
-using System;
-using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Net.Http;
-using System.Text.Json;
-using System.Threading.Tasks;
-using System.Windows;
-using WPFMessageBox = System.Windows.MessageBox;
+using System.Security.Cryptography;
 
 namespace DeskManager.Services;
 
-/// <summary>
-/// GitHub-basierter Update-Service für DeskManager
-/// Prüft auf neue Releases auf GitHub und bietet Updates an
-/// </summary>
-public class UpdateService
+public static class UpdateService
 {
-    private const string GitHubApiUrl = "https://api.github.com/repos/SimpliAj/DeskManager/releases";
-    private static readonly HttpClient _client = new();
-    private bool _isCheckingForUpdates = false;
-    private Version? _currentVersion;
+    private const string ReleasesUrl = "https://api.github.com/repos/SimpliAj/DeskManager/releases";
+    private static readonly HttpClient Client = CreateClient();
 
-    public UpdateService()
+    public static Version Current { get; } = new(typeof(UpdateService).Assembly.GetName().Version!.ToString(3));
+
+    /// All published versions, newest first. null = GitHub can't be reached.
+    public static async Task<List<ReleaseInfo>?> GetReleasesAsync()
     {
-        _client.DefaultRequestHeaders.Add("User-Agent", "DeskManager-Updater");
-        
-        // Get and debug current version
-        try
-        {
-            _currentVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            System.Diagnostics.Debug.WriteLine($"📦 UpdateService initialized - Current App Version: {_currentVersion}");
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"❌ Error reading assembly version: {ex.Message}");
-        }
+        try { return ReleaseInfo.Parse(await Client.GetStringAsync(ReleasesUrl)); }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException) { return null; }
     }
 
-    /// <summary>
-    /// Initialisiert den Update-Service beim App-Start
-    /// </summary>
-    public async Task InitializeAsync()
+    /// Downloads the installer, checks it against GitHub's checksum and starts it. The installer closes and reopens DeskManager.
+    /// Returns an error message, or null if the installer is running.
+    public static async Task<string?> InstallAsync(ReleaseInfo release, Action<int> progress)
     {
+        if (release.SetupUrl == null || release.Sha256 == null) return "This version has no installer to check. Get it from the download page.";
+        var file = Path.Combine(Path.GetTempPath(), $"DeskManager-Setup-{release.Version}.exe");
         try
         {
-            _currentVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            System.Diagnostics.Debug.WriteLine($"📦 UpdateService initialized - Current App Version: {_currentVersion}");
-            // Check for updates wird nur durchgeführt wenn der Benutzer den Button drückt
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Update-Service Init Fehler: {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// Prüft auf verfügbare Updates von GitHub
-    /// </summary>
-    public async Task CheckForUpdatesAsync()
-    {
-        if (_isCheckingForUpdates)
-            return;
-
-        _isCheckingForUpdates = true;
-
-        try
-        {
-            var response = await _client.GetAsync(GitHubApiUrl);
+            using var response = await Client.GetAsync(release.SetupUrl, HttpCompletionOption.ResponseHeadersRead);
             response.EnsureSuccessStatusCode();
-
-            var json = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            System.Diagnostics.Debug.WriteLine($"GitHub API returned {root.GetArrayLength()} releases");
-
-            if (root.ValueKind == JsonValueKind.Array && root.GetArrayLength() > 0)
+            long total = response.Content.Headers.ContentLength ?? 0, done = 0;
+            await using (var source = await response.Content.ReadAsStreamAsync())
+            await using (var target = File.Create(file))
             {
-                // Find the latest version by parsing all releases and comparing versions
-                Version? latestVersion = null;
-                JsonElement? latestReleaseElement = null;
-                string? latestVersionStr = null;
-
-                for (int i = 0; i < root.GetArrayLength(); i++)
+                var buffer = new byte[81920];
+                for (int n; (n = await source.ReadAsync(buffer)) > 0;)
                 {
-                    var release = root[i];
-                    var tagName = release.GetProperty("tag_name").GetString()?.TrimStart('v');
-                    
-                    System.Diagnostics.Debug.WriteLine($"Release {i}: tag_name={tagName}");
-
-                    if (Version.TryParse(tagName, out var version))
-                    {
-                        if (latestVersion == null || version > latestVersion)
-                        {
-                            latestVersion = version;
-                            latestReleaseElement = release;
-                            latestVersionStr = tagName;
-                        }
-                    }
-                }
-
-                if (latestReleaseElement.HasValue)
-                {
-                    var downloadUrl = latestReleaseElement.Value.GetProperty("html_url").GetString();
-                    var releaseNotes = latestReleaseElement.Value.GetProperty("body").GetString() ?? "";
-
-                    System.Diagnostics.Debug.WriteLine(
-                        $"Aktuelle Version: {_currentVersion}, " +
-                        $"Verfügbar (latest): {latestVersion}"
-                    );
-
-                    if (latestVersion > _currentVersion)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"✅ Update available! {latestVersion} > {_currentVersion}");
-                        ShowUpdateDialog(latestVersion, downloadUrl, releaseNotes);
-                    }
-                    else
-                    {
-                        System.Diagnostics.Debug.WriteLine($"✅ App is up to date. {_currentVersion} >= {latestVersion}");
-                        ShowUpToDateDialog(latestVersion);
-                    }
+                    await target.WriteAsync(buffer.AsMemory(0, n));
+                    done += n;
+                    if (total > 0) progress((int)(done * 100 / total));
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Update-Check Fehler: {ex.Message}");
-        }
-        finally
-        {
-            _isCheckingForUpdates = false;
-        }
-    }
 
-    /// <summary>
-    /// Zeigt Update-Dialog für Benutzer
-    /// </summary>
-    private void ShowUpdateDialog(Version newVersion, string? downloadUrl, string releaseNotes)
-    {
-        System.Diagnostics.Debug.WriteLine($"🔍 ShowUpdateDialog called with version: {newVersion}");
-        System.Diagnostics.Debug.WriteLine($"   Current version: {_currentVersion}");
-        System.Diagnostics.Debug.WriteLine($"   Comparison: {newVersion} > {_currentVersion} = {newVersion > _currentVersion}");
-        
-        var message = $"Neue Version verfügbar: {newVersion}\n\n";
-
-        if (!string.IsNullOrWhiteSpace(releaseNotes))
-        {
-            // Zeige nur die ersten 200 Zeichen der Release Notes
-            var notes = releaseNotes.Length > 200 
-                ? releaseNotes.Substring(0, 200) + "..." 
-                : releaseNotes;
-            message += $"Änderungen:\n{notes}\n\n";
-        }
-
-        message += "Möchtest du die Update jetzt herunterladen?";
-
-        var result = WPFMessageBox.Show(
-            message,
-            "DeskManager Update",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Information
-        );
-
-        if (result == MessageBoxResult.Yes && !string.IsNullOrEmpty(downloadUrl))
-        {
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            await using (var check = File.OpenRead(file))
+                if (!Convert.ToHexString(await SHA256.HashDataAsync(check)).Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
-                    FileName = downloadUrl,
-                    UseShellExecute = true
-                });
-            }
-            catch (Exception ex)
-            {
-                WPFMessageBox.Show(
-                    $"Fehler beim Öffnen des Links:\n{ex.Message}",
-                    "Link-Fehler",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error
-                );
-            }
+                    check.Close();
+                    File.Delete(file);
+                    return "The download was damaged. Try again.";
+                }
+
+            Process.Start(new ProcessStartInfo(file, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = true });
+            return null;
         }
+        catch (Win32Exception) { return "The update needs permission to install. Try again and choose Yes."; }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException) { return "The download failed. Check your connection and try again."; }
     }
 
-    /// <summary>
-    /// Zeigt Dialog an, wenn App bereits up-to-date ist
-    /// </summary>
-    private void ShowUpToDateDialog(Version currentVersion)
+    private static HttpClient CreateClient()
     {
-        var message = $"✅ Du hast bereits die neueste Version: {currentVersion}\n\n" +
-                      "Deine Installation ist aktuell.";
-
-        WPFMessageBox.Show(
-            message,
-            "DeskManager aktuell",
-            MessageBoxButton.OK,
-            MessageBoxImage.Information
-        );
-    }
-
-    /// <summary>
-    /// Cleanup
-    /// </summary>
-    public void Dispose()
-    {
-        // HttpClient wird nicht disposed, da es static ist
+        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        client.DefaultRequestHeaders.Add("User-Agent", "DeskManager");
+        return client;
     }
 }

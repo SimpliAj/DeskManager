@@ -1,397 +1,439 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using DeskManager.Helpers;
 using DeskManager.Models;
 using DeskManager.Services;
-using WinForms       = System.Windows.Forms;
-using Button         = System.Windows.Controls.Button;
-using MessageBox     = System.Windows.MessageBox;
-using Color          = System.Windows.Media.Color;
-using ColorConverter = System.Windows.Media.ColorConverter;
 
 namespace DeskManager.Windows;
 
-enum SettingsPage { Welcome, Personalization, Hide, Spaces, General, Wiki, About }
-
 public partial class SettingsWindow : Window
 {
-    private readonly GridManager _manager;
+    private static readonly (string Name, string Hex)[] Surfaces =
+        [("Graphite", "#262B31"), ("Black", "#101316"), ("Harbor", "#173543"), ("Plum", "#332438"), ("Forest", "#20382E"), ("Wine", "#44232B")];
 
-    private string _bgColor;
-    private string _titleColor;
-    private string _borderColor;
-    private string _textColor;
+    private readonly GridManager _manager;
+    private readonly List<IconItemData> _samples;
+    private CancellationTokenSource _iconLoad = new();
+    private Button? _recording;
+    private bool _loading;
+
+    private ThemeConfig Theme => _manager.Config.Theme;
 
     public SettingsWindow(GridManager manager)
     {
         _manager = manager;
         InitializeComponent();
+        SourceInitialized += (_, _) => Win32Helper.DarkTitleBar(new WindowInteropHelper(this).Handle);
 
-        var theme = manager.GetTheme();
-        _bgColor     = theme.GridBackground;
-        _titleColor  = theme.TitleBarColor;
-        _borderColor = theme.BorderColor;
-        _textColor   = theme.TextColor;
+        var sample = manager.ActiveSpace.Grids.OrderByDescending(g => Math.Min(g.Items.Count, 4)).FirstOrDefault();
+        _samples = sample?.Items.Take(4).ToList() ?? [];
+        PreviewName.Text = sample?.Title ?? "My grid";
+        ShowWallpaper();
 
-        LoadThemeControls();
-        LoadSpacesList();
+        Autostart.IsChecked = AutostartHelper.IsAutostartEnabled();
+        LockGrids.IsChecked = manager.Config.LockGrids;
+        LookForUpdates.IsChecked = manager.Config.CheckForUpdates;
+        InstallUpdates.IsChecked = manager.Config.InstallUpdates;
+        AutoMode.IsChecked = manager.Config.AutoOrganize;
+        Notifications.IsChecked = manager.Config.NotificationsEnabled;
+        UpdateRow.Header = $"Version {UpdateService.Current.ToString(3)}";
 
-        _manager.SpacesChanged += OnSpacesChanged;
-
-        NavigateTo(SettingsPage.Welcome);
+        ShowLook();
+        ShowSpaces();
+        ShowShortcuts();
+        ShowHotkeys();
+        ShowOrganize();
+        manager.SpacesChanged += ShowSpaces;
+        Closed += (_, _) => manager.SpacesChanged -= ShowSpaces;
+        NavAppearance.IsChecked = true;
     }
 
-    // ─── Navigation ─────────────────────────────────────────────────────────
-
-    private void NavigateTo(SettingsPage page)
+    private void Nav_Checked(object sender, RoutedEventArgs e)
     {
-        if (PageWelcome == null) return; // Called during InitializeComponent before panels exist
+        PageAppearance.Visibility = Show(NavAppearance);
+        PageOrganize.Visibility = Show(NavOrganize);
+        PageSpaces.Visibility = Show(NavSpaces);
+        PageShortcuts.Visibility = Show(NavShortcuts);
+        PageGeneral.Visibility = Show(NavGeneral);
+        Scroller.ScrollToTop();
+        if (NavOrganize.IsChecked == true) ShowOrganize();
 
-        PageWelcome.Visibility         = Visibility.Collapsed;
-        PagePersonalization.Visibility = Visibility.Collapsed;
-        PageHide.Visibility            = Visibility.Collapsed;
-        PageSpaces.Visibility          = Visibility.Collapsed;
-        PageGeneral.Visibility         = Visibility.Collapsed;
-        PageWiki.Visibility            = Visibility.Collapsed;
-        PageAbout.Visibility           = Visibility.Collapsed;
+        static Visibility Show(RadioButton nav) => nav.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
 
-        switch (page)
+    // ─── Appearance ─────────────────────────────────────────────────────────
+
+    private void ShowWallpaper()
+    {
+        try
         {
-            case SettingsPage.Welcome:         PageWelcome.Visibility = Visibility.Visible; break;
-            case SettingsPage.Personalization: PagePersonalization.Visibility = Visibility.Visible; break;
-            case SettingsPage.Hide:            PageHide.Visibility = Visibility.Visible; break;
-            case SettingsPage.Spaces:          PageSpaces.Visibility = Visibility.Visible; break;
-            case SettingsPage.General:         PageGeneral.Visibility = Visibility.Visible; break;
-            case SettingsPage.Wiki:            PageWiki.Visibility = Visibility.Visible; break;
-            case SettingsPage.About:           PageAbout.Visibility = Visibility.Visible; break;
+            var path = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop")?.GetValue("WallPaper") as string;
+            if (!File.Exists(path)) path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper");
+            if (!File.Exists(path)) return;
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.UriSource = new Uri(path);
+            image.DecodePixelWidth = 1000;
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.EndInit();
+            Preview.Background = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+        }
+        catch (Exception e) when (e is IOException or NotSupportedException or UnauthorizedAccessException) { } // keeps the plain background
+    }
+
+    private void ShowLook()
+    {
+        _loading = true;
+        IconSize.Value = Theme.IconSize;
+        Corner.Value = Theme.CornerRadius;
+        Strength.Value = Theme.TintStrength;
+        TintButton.Content = Theme.IconTint == "" ? "Original colors" : ThemeService.Colors.FirstOrDefault(c => c.Hex == Theme.IconTint).Name ?? Theme.IconTint;
+        TintRow.Visibility = Theme.IconTint == "" ? Visibility.Collapsed : Visibility.Visible;
+
+        Presets.Children.Clear();
+        foreach (var (name, preset) in ThemeService.Presets)
+        {
+            var button = new Button
+            {
+                Content = name, Margin = new(0, 0, 8, 8), MinWidth = 88,
+                Background = ThemeService.Brush(ThemeService.WithAlpha(preset.TitleBarColor, 255)), Foreground = ThemeService.Brush(preset.TextColor)
+            };
+            button.Click += (_, _) =>
+            {
+                (Theme.GridBackground, Theme.TitleBarColor, Theme.BorderColor, Theme.TextColor) =
+                    (preset.GridBackground, preset.TitleBarColor, preset.BorderColor, preset.TextColor);
+                Apply();
+            };
+            Presets.Children.Add(button);
         }
 
-        // Sync sidebar (index 5 is the non-selectable separator, so Wiki=6, About=7)
-        int[] indexMap = { 0, 1, 2, 3, 4, 6, 7 };
-        SidebarNav.SelectionChanged -= SidebarNav_SelectionChanged;
-        SidebarNav.SelectedIndex = indexMap[(int)page];
-        SidebarNav.SelectionChanged += SidebarNav_SelectionChanged;
+        ColorRows.Children.Clear();
+        AddColorRow("Background", () => Theme.GridBackground, c => Theme.GridBackground = c);
+        AddColorRow("Title bar", () => Theme.TitleBarColor, c => Theme.TitleBarColor = c);
+        AddColorRow("Border", () => Theme.BorderColor, c => Theme.BorderColor = c);
+        AddColorRow("Text", () => Theme.TextColor, c => Theme.TextColor = c);
+        ShowPreview();
+        _loading = false;
     }
 
-    private void SidebarNav_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void AddColorRow(string name, Func<string> get, Action<string> set)
     {
-        if (sender is not System.Windows.Controls.ListBox lb || lb.SelectedIndex < 0) return;
-        SettingsPage page = lb.SelectedIndex switch
+        var swatch = new Button { Width = 44, Height = 24, Padding = new(0), Margin = new(16, 0, 0, 0), ToolTip = "Choose a color" };
+        swatch.Background = ThemeService.Brush(ThemeService.WithAlpha(get(), 255));
+        System.Windows.Automation.AutomationProperties.SetName(swatch, $"{name} color");
+
+        var opacity = new Slider { Width = 200, Maximum = 255, Value = ThemeService.Parse(get()).A, ToolTip = "Opacity" };
+        opacity.ValueChanged += (_, e) =>
         {
-            0 => SettingsPage.Welcome,
-            1 => SettingsPage.Personalization,
-            2 => SettingsPage.Hide,
-            3 => SettingsPage.Spaces,
-            4 => SettingsPage.General,
-            6 => SettingsPage.Wiki,
-            7 => SettingsPage.About,
-            _ => SettingsPage.Welcome
+            set(ThemeService.WithAlpha(get(), (byte)e.NewValue));
+            _manager.ApplyTheme();
         };
-        NavigateTo(page);
-    }
 
-    // ─── Theme Controls ─────────────────────────────────────────────────────
-
-    private void LoadThemeControls()
-    {
-        if (AutostartCheckbox != null)
-            AutostartCheckbox.IsChecked = AutostartHelper.IsAutostartEnabled();
-
-        if (NotificationsCheckbox != null)
-            NotificationsCheckbox.IsChecked = _manager.Config.NotificationsEnabled;
-
-        SetColorButton(BgColorBtn,     _bgColor);
-        SetColorButton(TitleColorBtn,  _titleColor);
-        SetColorButton(BorderColorBtn, _borderColor);
-        SetColorButton(TextColorBtn,   _textColor);
-
-        BgOpacity.ValueChanged     -= BgOpacity_Changed;
-        TitleOpacity.ValueChanged  -= TitleOpacity_Changed;
-        BorderOpacity.ValueChanged -= BorderOpacity_Changed;
-        TextOpacity.ValueChanged   -= TextOpacity_Changed;
-
-        BgOpacity.Value     = ThemeService.GetAlpha(_bgColor);
-        TitleOpacity.Value  = ThemeService.GetAlpha(_titleColor);
-        BorderOpacity.Value = ThemeService.GetAlpha(_borderColor);
-        TextOpacity.Value   = ThemeService.GetAlpha(_textColor);
-
-        BgOpacity.ValueChanged     += BgOpacity_Changed;
-        TitleOpacity.ValueChanged  += TitleOpacity_Changed;
-        BorderOpacity.ValueChanged += BorderOpacity_Changed;
-        TextOpacity.ValueChanged   += TextOpacity_Changed;
-
-        UpdateOpacityLabels();
-        UpdatePreview();
-
-        var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-        string versionText = v != null ? $"{v.Major}.{v.Minor}.{v.Build}" : "—";
-        VersionLabel.Text = versionText;
-    }
-
-    private static void SetColorButton(Button btn, string hex)
-    {
-        var c = ThemeService.ToDrawingColor(hex);
-        btn.Background = new SolidColorBrush(Color.FromRgb(c.R, c.G, c.B));
-    }
-
-    private void UpdateOpacityLabels()
-    {
-        BgOpacityLabel.Text     = $"{(int)BgOpacity.Value}";
-        TitleOpacityLabel.Text  = $"{(int)TitleOpacity.Value}";
-        BorderOpacityLabel.Text = $"{(int)BorderOpacity.Value}";
-        TextOpacityLabel.Text   = $"{(int)TextOpacity.Value}";
-    }
-
-    private void UpdatePreview()
-    {
-        PreviewBorder.Background    = ParseBrush(_bgColor);
-        PreviewBorder.BorderBrush   = ParseBrush(_borderColor);
-        PreviewTitle.Background     = ParseBrush(_titleColor);
-        PreviewTitleText.Foreground = ParseBrush(_textColor);
-    }
-
-    private void ApplyThemeNow()
-    {
-        _manager.ApplyTheme(new ThemeConfig
+        void Pick(string hex)
         {
-            GridBackground = _bgColor,
-            TitleBarColor  = _titleColor,
-            BorderColor    = _borderColor,
-            TextColor      = _textColor,
+            set(ThemeService.WithAlpha(hex, ThemeService.Parse(get()).A));
+            Apply();
+        }
+        swatch.Click += (_, _) =>
+        {
+            var menu = new ContextMenu();
+            menu.AddColors(Surfaces, get(), Pick);
+            menu.Items.Add(new Separator());
+            menu.AddColors(ThemeService.Colors, get(), Pick);
+            menu.Items.Add(new Separator());
+            menu.Add("Custom…", () =>
+            {
+                var hex = AppDialog.Ask($"{name} color", "Enter a hex color, for example #3A7CA5.", "#" + get()[^6..]);
+                if (hex != null && System.Text.RegularExpressions.Regex.IsMatch(hex, "^#?[0-9a-fA-F]{6}$")) Pick("#" + hex.TrimStart('#'));
+            });
+            menu.Open();
+        };
+
+        ColorRows.Children.Add(new HeaderedContentControl
+        {
+            Header = name, Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { opacity, swatch } }
         });
     }
 
-    private static SolidColorBrush ParseBrush(string hex)
+    private void ShowPreview()
     {
-        try { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
-        catch { return new SolidColorBrush(Colors.Transparent); }
-    }
+        double r = Math.Max(0, Theme.CornerRadius - 1);
+        PreviewTitle.CornerRadius = new(r, r, 0, 0);
 
-    // ─── Color Buttons ──────────────────────────────────────────────────────
-
-    private void BgColorBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (PickColor(ThemeService.ToDrawingColor(_bgColor), out var c))
+        _iconLoad.Cancel();
+        _iconLoad = new CancellationTokenSource();
+        PreviewItems.Children.Clear();
+        foreach (var item in _samples)
         {
-            _bgColor = ThemeService.ToHex(c, (byte)BgOpacity.Value);
-            SetColorButton(BgColorBtn, _bgColor);
-            UpdatePreview();
-            ApplyThemeNow();
+            var image = new Image { Width = Theme.IconSize, Height = Theme.IconSize, Margin = new(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            PreviewItems.Children.Add(image);
+            IconHelper.Load(item.Path, 64, Theme.IconTint, Theme.TintStrength, _iconLoad.Token, icon => image.Source = icon);
         }
     }
 
-    private void TitleColorBtn_Click(object sender, RoutedEventArgs e)
+    private void Apply()
     {
-        if (PickColor(ThemeService.ToDrawingColor(_titleColor), out var c))
+        _manager.ApplyTheme();
+        ShowLook();
+    }
+
+    private void Look_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading || !IsInitialized) return;
+        (Theme.IconSize, Theme.CornerRadius, Theme.TintStrength) = ((int)IconSize.Value, Corner.Value, (int)Strength.Value);
+        _manager.ApplyTheme();
+        ShowPreview();
+    }
+
+    private void Tint_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        menu.Add("Original colors", () => { Theme.IconTint = ""; Apply(); }, isChecked: Theme.IconTint == "");
+        menu.AddColors(ThemeService.Colors, Theme.IconTint, c => { Theme.IconTint = c; Apply(); });
+        menu.Open();
+    }
+
+    // ─── Organize ───────────────────────────────────────────────────────────
+
+    private void ShowOrganize()
+    {
+        var files = _manager.DesktopFiles();
+        int count = files.Where(f => _manager.Config.Categories.GetValueOrDefault(f.Key) != "-").Sum(f => f.Count());
+        OrganizeTitle.Text = count switch { 0 => "Your desktop is tidy", 1 => "1 file on your desktop", _ => $"{count} files on your desktop" };
+        OrganizeHint.Text = count == 0 ? "Nothing to sort right now." : "Sort them into grids by what they are. You can undo it.";
+        OrganizeButton.IsEnabled = count > 0;
+        UndoButton.Visibility = _manager.Layouts.Names.Contains(GridManager.UndoLayout) ? Visibility.Visible : Visibility.Collapsed;
+
+        CategoryRows.Children.Clear();
+        foreach (var category in Organizer.Categories)
         {
-            _titleColor = ThemeService.ToHex(c, (byte)TitleOpacity.Value);
-            SetColorButton(TitleColorBtn, _titleColor);
-            UpdatePreview();
-            ApplyThemeNow();
+            var target = _manager.TargetOf(category);
+            bool off = _manager.Config.Categories.GetValueOrDefault(category) == "-";
+            var button = MakeButton(off ? "Leave on desktop" : target?.Title ?? "New grid", () => { });
+            button.MinWidth = 140;
+            button.Click += (_, _) =>
+            {
+                void Set(string id) { _manager.Config.Categories[category] = id; _manager.SaveSoon(); ShowOrganize(); }
+                var menu = new ContextMenu();
+                menu.Add("Leave on desktop", () => Set("-"), isChecked: off);
+                menu.Add("New grid", () => Set(""), isChecked: !off && target == null);
+                menu.Items.Add(new Separator());
+                foreach (var grid in _manager.ActiveSpace.Grids.Where(g => g.FolderPath == null))
+                    menu.Add(grid.Title, () => Set(grid.Id), isChecked: !off && grid == target);
+                menu.Open();
+            };
+            int here = files[category].Count();
+            CategoryRows.Children.Add(new HeaderedContentControl { Header = category, Tag = here == 0 ? null : $"{here} on the desktop", Content = button });
+        }
+
+        LayoutRows.Children.Clear();
+        foreach (var name in _manager.Layouts.Names.Where(n => n != GridManager.UndoLayout))
+        {
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            buttons.Children.Add(MakeButton("Restore", () => { Restore(name); }));
+            buttons.Children.Add(MakeButton("Delete", () => { _manager.Layouts.Delete(name); ShowOrganize(); }));
+            LayoutRows.Children.Add(new HeaderedContentControl { Header = name, Content = buttons });
         }
     }
 
-    private void BorderColorBtn_Click(object sender, RoutedEventArgs e)
+    private void Restore(string name)
     {
-        if (PickColor(ThemeService.ToDrawingColor(_borderColor), out var c))
-        {
-            _borderColor = ThemeService.ToHex(c, (byte)BorderOpacity.Value);
-            SetColorButton(BorderColorBtn, _borderColor);
-            UpdatePreview();
-            ApplyThemeNow();
-        }
+        if (!_manager.RestoreLayout(name)) _manager.Notify("This layout can't be read.");
+        ShowOrganize();
+        ShowSpaces();
     }
 
-    private void TextColorBtn_Click(object sender, RoutedEventArgs e)
+    private void Organize_Click(object sender, RoutedEventArgs e)
     {
-        if (PickColor(ThemeService.ToDrawingColor(_textColor), out var c))
-        {
-            _textColor = ThemeService.ToHex(c, (byte)TextOpacity.Value);
-            SetColorButton(TextColorBtn, _textColor);
-            UpdatePreview();
-            ApplyThemeNow();
-        }
+        var (moved, stayed) = _manager.OrganizeDesktop();
+        ShowOrganize();
+        OrganizeTitle.Text = moved == 1 ? "Sorted 1 file" : $"Sorted {moved} files";
+        OrganizeHint.Text = stayed > 0 ? $"{stayed} stayed on the desktop because Windows or another app is using them." : "Undo puts everything back the way it was.";
     }
 
-    private static bool PickColor(System.Drawing.Color initial, out System.Drawing.Color result)
+    private void UndoOrganize_Click(object sender, RoutedEventArgs e)
     {
-        using var dlg = new WinForms.ColorDialog
-        {
-            Color         = initial,
-            FullOpen      = true,
-            AllowFullOpen = true,
-        };
-        if (dlg.ShowDialog() == WinForms.DialogResult.OK)
-        {
-            result = dlg.Color;
-            return true;
-        }
-        result = initial;
-        return false;
+        Restore(GridManager.UndoLayout);
+        _manager.Layouts.Delete(GridManager.UndoLayout);
+        ShowOrganize();
     }
 
-    // ─── Opacity Sliders ────────────────────────────────────────────────────
-
-    private void BgOpacity_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void AutoMode_Click(object sender, RoutedEventArgs e)
     {
-        _bgColor = ThemeService.ToHex(ThemeService.ToDrawingColor(_bgColor), (byte)BgOpacity.Value);
-        BgOpacityLabel.Text = $"{(int)BgOpacity.Value}";
-        UpdatePreview();
-        ApplyThemeNow();
+        _manager.Config.AutoOrganize = AutoMode.IsChecked == true;
+        _manager.SaveSoon();
     }
 
-    private void TitleOpacity_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void SaveLayout_Click(object sender, RoutedEventArgs e)
     {
-        _titleColor = ThemeService.ToHex(ThemeService.ToDrawingColor(_titleColor), (byte)TitleOpacity.Value);
-        TitleOpacityLabel.Text = $"{(int)TitleOpacity.Value}";
-        UpdatePreview();
-        ApplyThemeNow();
-    }
-
-    private void BorderOpacity_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        _borderColor = ThemeService.ToHex(ThemeService.ToDrawingColor(_borderColor), (byte)BorderOpacity.Value);
-        BorderOpacityLabel.Text = $"{(int)BorderOpacity.Value}";
-        UpdatePreview();
-        ApplyThemeNow();
-    }
-
-    private void TextOpacity_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        _textColor = ThemeService.ToHex(ThemeService.ToDrawingColor(_textColor), (byte)TextOpacity.Value);
-        TextOpacityLabel.Text = $"{(int)TextOpacity.Value}";
-        UpdatePreview();
-        ApplyThemeNow();
+        var name = AppDialog.Ask("Save current layout", "A layout with the same name is replaced.", $"Layout {DateTime.Now:yyyy-MM-dd}");
+        if (string.IsNullOrEmpty(name)) return;
+        _manager.Layouts.Save(name, _manager.Config.Spaces);
+        ShowOrganize();
     }
 
     // ─── Spaces ─────────────────────────────────────────────────────────────
 
-    private void LoadSpacesList()
+    private void ShowSpaces()
     {
-        SpacesList.ItemsSource = null;
-        SpacesList.ItemsSource = _manager.Spaces;
-    }
-
-    private void OnSpacesChanged() => Dispatcher.Invoke(LoadSpacesList);
-
-    private void SpacesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        bool hasSelection = SpacesList.SelectedItem is SpaceData;
-        RenameSpaceBtn.IsEnabled = hasSelection;
-        SwitchSpaceBtn.IsEnabled = hasSelection;
-        DeleteSpaceBtn.IsEnabled = hasSelection && _manager.Spaces.Count > 1;
-    }
-
-    private void AddSpace_Click(object sender, RoutedEventArgs e)
-    {
-        var name = PromptText("Neuen Space erstellen", "Space-Name:", "Neuer Space");
-        if (!string.IsNullOrWhiteSpace(name))
+        SpaceRows.Children.Clear();
+        foreach (var space in _manager.Config.Spaces)
         {
-            var space = _manager.CreateSpace(name);
-            SpacesList.SelectedItem = space;
+            bool active = space == _manager.ActiveSpace;
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            if (!active) buttons.Children.Add(MakeButton("Switch", () => _manager.SwitchSpace(space.Id)));
+            buttons.Children.Add(MakeButton("Rename", () =>
+            {
+                var name = AppDialog.Ask("Rename space", "", space.Name);
+                if (!string.IsNullOrEmpty(name)) _manager.RenameSpace(space, name);
+            }));
+            if (_manager.Config.Spaces.Count > 1)
+                buttons.Children.Add(MakeButton("Delete…", () =>
+                {
+                    if (AppDialog.Confirm($"Delete \"{space.Name}\"?", "Its grids are removed. Their files go back to where they came from.", "Delete space"))
+                        _manager.DeleteSpace(space);
+                }));
+
+            string grids = space.Grids.Count == 1 ? "1 grid" : $"{space.Grids.Count} grids";
+            SpaceRows.Children.Add(new HeaderedContentControl { Header = space.Name, Tag = active ? $"{grids}, showing now" : grids, Content = buttons });
         }
     }
 
-    private void RenameSpace_Click(object sender, RoutedEventArgs e)
+    private static Button MakeButton(string text, Action action)
     {
-        if (SpacesList.SelectedItem is not SpaceData space) return;
-        var name = PromptText("Space umbenennen", "Neuer Name:", space.Name);
-        if (!string.IsNullOrWhiteSpace(name))
-            _manager.RenameSpace(space.Id, name);
+        var button = new Button { Content = text, Margin = new(8, 0, 0, 0) };
+        button.Click += (_, _) => action();
+        return button;
     }
 
-    private void SwitchSpace_Click(object sender, RoutedEventArgs e)
+    private void NewSpace_Click(object sender, RoutedEventArgs e)
     {
-        if (SpacesList.SelectedItem is not SpaceData space) return;
-        _manager.SwitchSpace(space.Id);
+        var name = AppDialog.Ask("New space", "Starts empty. Your other grids stay in their space.", "", "Create space");
+        if (!string.IsNullOrEmpty(name)) _manager.CreateSpace(name);
     }
 
-    private void DeleteSpace_Click(object sender, RoutedEventArgs e)
+    // ─── Shortcuts ──────────────────────────────────────────────────────────
+
+    private void ShowHotkeys()
     {
-        if (SpacesList.SelectedItem is not SpaceData space) return;
-        var r = MessageBox.Show(
-            $"Space \"{space.Name}\" und alle seine Grids löschen?",
-            "Space löschen?", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (r == MessageBoxResult.Yes)
-            _manager.DeleteSpace(space.Id);
-    }
-
-    // ─── Other ──────────────────────────────────────────────────────────────
-
-    private void ResetAll_Click(object sender, RoutedEventArgs e)
-    {
-        var result = WinForms.MessageBox.Show(
-            "Wirklich alles zurücksetzen?\n\n" +
-            "Dies wird:\n" +
-            "• Alle Grids löschen\n" +
-            "• Farben auf Standard zurücksetzen\n" +
-            "• Alle Dateien in Grids wieder auf dem Desktop anzeigen\n\n" +
-            "Die App wird nach dem Zurücksetzen neu gestartet.",
-            "Alles Zurücksetzen?",
-            WinForms.MessageBoxButtons.YesNo,
-            WinForms.MessageBoxIcon.Warning);
-
-        if (result == WinForms.DialogResult.Yes)
+        _recording = null;
+        HotkeyRows.Children.Clear();
+        foreach (var (id, label) in _manager.Actions)
         {
-            try
+            var keys = _manager.HotkeyOf(id);
+            var button = MakeButton(keys == "" ? "Set keys" : keys.Replace("+", " + "), () => { });
+            button.MinWidth = 160;
+            button.Click += (_, _) =>
             {
-                _manager.RestoreAllFilesFromStorage();
-                _manager.CloseAllGridWindows();
-                _manager.ClearAllGrids();
-                _manager.ApplyTheme(new ThemeConfig());
-
-                WinForms.MessageBox.Show(
-                    "✅ Erfolgreich zurückgesetzt!\n\nDie App wird jetzt neu gestartet.",
-                    "Zurückgesetzt",
-                    WinForms.MessageBoxButtons.OK,
-                    WinForms.MessageBoxIcon.Information);
-
-                Close();
-                var currentPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-                System.Diagnostics.Process.Start(currentPath);
-                System.Windows.Application.Current.Shutdown();
-            }
-            catch (Exception ex)
+                if (_recording != null) return;
+                button.Focus();
+                _recording = button;
+                button.Content = "Press keys…";
+                _manager.RegisterHotkeys(on: false);
+            };
+            button.LostKeyboardFocus += (_, _) => { if (_recording == button) StopRecording(); };
+            button.PreviewKeyDown += (_, e) => { if (_recording == button) Record(id, e); };
+            HotkeyRows.Children.Add(new HeaderedContentControl
             {
-                WinForms.MessageBox.Show(
-                    $"Fehler beim Zurücksetzen:\n{ex.Message}",
-                    "Fehler",
-                    WinForms.MessageBoxButtons.OK,
-                    WinForms.MessageBoxIcon.Error);
-            }
+                Header = label, Content = button, Tag = _manager.BlockedHotkeys.Contains(id) ? "Another app already uses these keys." : null
+            });
         }
+        HotkeyRows.Children.Add(new TextBlock { Text = "Click a shortcut and press the new keys. Delete removes it, Esc cancels.", Foreground = (Brush)FindResource("Muted"), FontSize = 12, Margin = new(0, 6, 0, 0) });
     }
 
-    private void Autostart_Changed(object sender, RoutedEventArgs e)
+    private void StopRecording()
     {
-        bool isChecked = AutostartCheckbox.IsChecked ?? false;
-        if (isChecked) AutostartHelper.EnableAutostart();
+        _manager.RegisterHotkeys();
+        ShowHotkeys();
+    }
+
+    private void Record(string action, KeyEventArgs e)
+    {
+        e.Handled = true;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) return;
+        if (key == Key.Escape) { StopRecording(); return; }
+
+        string keys = "";
+        if (key is not (Key.Delete or Key.Back))
+        {
+            // Without Ctrl, Alt or Windows the key would stop working in every other app.
+            bool functionKey = key is >= Key.F1 and <= Key.F24;
+            if (!functionKey && (Keyboard.Modifiers & ~ModifierKeys.Shift) == 0) return;
+            keys = new KeyGestureConverter().ConvertToInvariantString(new KeyGesture(key, Keyboard.Modifiers))!;
+        }
+        _recording = null;
+        _manager.SetHotkey(action, keys);
+        ShowHotkeys();
+    }
+
+    private void ShowShortcuts()
+    {
+        (string What, string How)[] rows =
+        [
+            ("Draw a new grid", "Ctrl + drag on the desktop"),
+            ("Hide or show grids and icons", "Ctrl + double-click the desktop"),
+            ("Hide or show only desktop icons", "Ctrl + right double-click the desktop"),
+            ("Combine grids into tabs", "Drop one title bar on another"),
+            ("Switch tabs", "Click, or scroll over the title bar"),
+            ("Rename a grid", "Double-click its title"),
+            ("Roll up all grids", "Ctrl + click the arrow"),
+            ("Open a grid only when you need it", "Drag it to the edge of the screen"),
+        ];
+        foreach (var (what, how) in rows)
+            ShortcutRows.Children.Add(new HeaderedContentControl { Header = what, Content = new TextBlock { Text = how, Foreground = (Brush)FindResource("Label") } });
+    }
+
+    // ─── General ────────────────────────────────────────────────────────────
+
+    private void Autostart_Click(object sender, RoutedEventArgs e)
+    {
+        if (Autostart.IsChecked == true) AutostartHelper.EnableAutostart();
         else AutostartHelper.DisableAutostart();
     }
 
-    private void Notifications_Changed(object sender, RoutedEventArgs e)
+    private void Notifications_Click(object sender, RoutedEventArgs e)
     {
-        bool isChecked = NotificationsCheckbox.IsChecked ?? false;
-        _manager.Config.NotificationsEnabled = isChecked;
-        _manager.SaveConfig();
+        _manager.Config.NotificationsEnabled = Notifications.IsChecked == true;
+        _manager.SaveSoon();
     }
 
-    private async void CheckForUpdates_Click(object sender, RoutedEventArgs e)
+    private void Lock_Click(object sender, RoutedEventArgs e)
     {
-        var updateService = new UpdateService();
-        await updateService.CheckForUpdatesAsync();
+        _manager.Config.LockGrids = LockGrids.IsChecked == true;
+        _manager.ApplyTheme();
     }
 
-    protected override void OnClosed(EventArgs e)
+    private void Updates_Click(object sender, RoutedEventArgs e)
     {
-        _manager.SpacesChanged -= OnSpacesChanged;
-        base.OnClosed(e);
+        _manager.Config.CheckForUpdates = LookForUpdates.IsChecked == true;
+        _manager.Config.InstallUpdates = InstallUpdates.IsChecked == true;
+        _manager.SaveSoon();
     }
 
-    private string? PromptText(string title, string label, string defaultValue)
+    private async void Update_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new PromptDialog(title, label, defaultValue) { Owner = this };
-        return dlg.ShowDialog() == true ? dlg.Result : null;
+        UpdateButton.IsEnabled = false;
+        UpdateRow.Tag = "Checking…";
+        var releases = await UpdateService.GetReleasesAsync();
+        var newer = releases?.Where(r => r.Version > UpdateService.Current).ToList();
+        UpdateRow.Tag = newer == null ? "Couldn't reach GitHub. Check your connection and try again."
+            : newer.Count == 0 ? "You have the latest version." : $"Version {newer[0].Version} is available.";
+        UpdateButton.IsEnabled = true;
+        if (newer?.Count > 0) new UpdateWindow(_manager, newer, installed: false) { Owner = this }.Show();
+    }
+
+    private void Data_Click(object sender, RoutedEventArgs e) => Process.Start("explorer.exe", $"\"{_manager.DataDir}\"");
+
+    private void Reset_Click(object sender, RoutedEventArgs e)
+    {
+        if (!AppDialog.Confirm("Start over?", "This deletes all grids and spaces and restores the default look. Your files go back to the desktop.", "Reset DeskManager")) return;
+        _manager.Reset();
+        ShowLook();
     }
 }

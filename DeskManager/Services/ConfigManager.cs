@@ -4,81 +4,53 @@ using DeskManager.Models;
 
 namespace DeskManager.Services;
 
-public class ConfigManager
+public class ConfigManager(string dir)
 {
-    private static readonly string ConfigDir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DeskManager");
-
-    private static readonly string ConfigPath = Path.Combine(ConfigDir, "config.json");
-
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
+    private string ConfigPath => Path.Combine(dir, "config.json");
+    private string BackupPath => ConfigPath + ".bak";
 
     public AppConfig Load()
     {
-        try
+        var config = Read(ConfigPath);
+        if (config == null)
         {
-            if (!File.Exists(ConfigPath))
-                return CreateDefault();
-
-            var json = File.ReadAllText(ConfigPath);
-            var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
-            if (config == null) return CreateDefault();
-
-            // Migrate old configs that had no spaces
-            if (config.Spaces.Count == 0)
-            {
-                var space = new SpaceData { Name = "Default" };
-                config.Spaces.Add(space);
-                config.ActiveSpaceId = space.Id;
-            }
-
-            return config;
+            if (File.Exists(ConfigPath))
+                File.Copy(ConfigPath, Path.Combine(dir, $"config.damaged-{DateTime.Now:yyyyMMdd-HHmmss}.json"), true);
+            config = Read(BackupPath) ?? CreateDefault();
         }
-        catch
-        {
-            return CreateDefault();
-        }
+
+        if (config.Spaces.Count == 0) config.Spaces.Add(new SpaceData { Name = "Default" });
+        if (config.Spaces.All(s => s.Id != config.ActiveSpaceId)) config.ActiveSpaceId = config.Spaces[0].Id;
+
+        if (config.Theme is { GridBackground: "#D01A1A2E", TitleBarColor: "#BB0F3460",
+                              BorderColor: "#7037474E", TextColor: "#EEE0E0E0" })
+            config.Theme = new ThemeConfig();
+        return config;
     }
 
     public void Save(AppConfig config)
     {
-        try
-        {
-            Directory.CreateDirectory(ConfigDir);
-            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(config, JsonOptions));
-        }
-        catch { /* silent */ }
+        Directory.CreateDirectory(dir);
+        var temp = ConfigPath + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(config, JsonOptions));
+        if (File.Exists(ConfigPath)) File.Replace(temp, ConfigPath, BackupPath);
+        else File.Move(temp, ConfigPath);
     }
 
-    private static AppConfig CreateDefault()
+    private static AppConfig? Read(string path)
     {
-        var space = new SpaceData
-        {
-            Name = "Default",
-            Grids =
-            [
-                new GridData { Title = "Work",  X = 50,  Y = 50,  Width = 220, Height = 200 },
-                new GridData { Title = "Games", X = 300, Y = 50,  Width = 220, Height = 200 },
-            ]
-        };
-
-        return new AppConfig
-        {
-            Spaces = [space],
-            ActiveSpaceId = space.Id,
-            Theme = new ThemeConfig()
-        };
+        try { return JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path)); }
+        catch (Exception e) when (e is IOException or JsonException) { return null; }
     }
 
-    public AppConfig CreateDefaultForFirstLaunch()
+    private static AppConfig CreateDefault() => new()
     {
-        // Ensure config file doesn't exist yet
-        if (File.Exists(ConfigPath))
-            return Load();
-
-        // Create default with 2 template grids
-        var config = CreateDefault();
-        Save(config);
-        return config;
-    }
+        Spaces = [new SpaceData { Name = "Default", Grids =
+        [
+            new GridData { Title = "Work",  X = 50,  Y = 50 },
+            new GridData { Title = "Games", X = 300, Y = 50 },
+        ] }]
+    };
 }

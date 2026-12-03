@@ -1,6 +1,9 @@
-using System.IO;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
-using System.Xml;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
 using DeskManager.Helpers;
 using DeskManager.Models;
 using DeskManager.Windows;
@@ -9,739 +12,499 @@ namespace DeskManager.Services;
 
 public class GridManager
 {
-    private readonly ConfigManager _configManager = new();
-    private readonly FileStorageService _fileStorage = new();
+    private readonly ConfigManager _configs;
+    private readonly ItemStorage _storage;
     private readonly List<GridWindow> _windows = [];
-    private AppConfig _config = new();
-    private bool _allVisible = true;
-    private bool _desktopIconsVisible = true;  // Track desktop icons visibility state
+    private readonly HashSet<string> _returned = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<FileSystemWatcher> _desktopWatchers = [];
+    private readonly string[] _desktops;
+    private readonly LayoutStore _layouts;
+    private readonly Dictionary<string, (string Label, string Default, Action Run)> _actions;
+    private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private readonly Win32Helper.WinEventProc _onForeground; // kept alive for the native hook
+    private IntPtr _foregroundHook;
+    private HwndSource? _bottomMarker;
+    private DrawingOverlay? _dockPreview;
+    private bool _peeking;
+    private bool _closed;
+
+    public AppConfig Config { get; private set; } = new();
+    public string DataDir { get; }
+    public bool GridsVisible { get; private set; } = true;
+    public bool IconsVisible { get; private set; } = true;
+    public bool Raised { get; private set; }
+    public IEnumerable<(string Id, string Label)> Actions => _actions.Select(a => (a.Key, a.Value.Label));
+    public HashSet<string> BlockedHotkeys { get; } = [];
+    public LayoutStore Layouts => _layouts;
+    public string DisplayKey => string.Join(" ", System.Windows.Forms.Screen.AllScreens.Select(s => $"{s.Bounds.X},{s.Bounds.Y},{s.Bounds.Width},{s.Bounds.Height}").Order());
+    public SpaceData ActiveSpace => Config.Spaces.First(s => s.Id == Config.ActiveSpaceId);
 
     public event Action? SpacesChanged;
+    public event Action<string>? Notified;
+    public event Action? SettingsRequested;
+    public event Action? SearchRequested;
 
-    public IReadOnlyList<SpaceData> Spaces => _config.Spaces;
-    public string ActiveSpaceId => _config.ActiveSpaceId;
-    public AppConfig Config => _config;
-
-    // ─── Init ───────────────────────────────────────────────────────────────
-
-    public void LoadFromConfig(bool isFirstLaunch = false)
+    public GridManager(string dataDir, string[] desktops)
     {
-        _config = isFirstLaunch ? _configManager.CreateDefaultForFirstLaunch() : _configManager.Load();
-        ThemeService.Apply(_config.Theme);
-
-        if (_config.Spaces.Count == 0)
+        DataDir = dataDir;
+        _configs = new ConfigManager(dataDir);
+        _storage = new ItemStorage(Path.Combine(dataDir, "Items"), desktops);
+        _saveTimer.Tick += (_, _) => Save();
+        _onForeground = (_, _, _, _, _, _, _) => UpdateLayer();
+        _desktops = desktops;
+        _layouts = new LayoutStore(Path.Combine(dataDir, "Layouts"));
+        foreach (var desktop in desktops.Where(Directory.Exists))
         {
-            var s = new SpaceData { Name = "Default" };
-            _config.Spaces.Add(s);
+            var watcher = new FileSystemWatcher(desktop);
+            watcher.Created += (_, e) => CollectLater(e.FullPath);
+            watcher.Renamed += (_, e) => CollectLater(e.FullPath);
+            _desktopWatchers.Add(watcher);
         }
-        if (!_config.Spaces.Any(s => s.Id == _config.ActiveSpaceId))
-            _config.ActiveSpaceId = _config.Spaces[0].Id;
-
-        // Clean up non-existent items from config before loading
-        int removedCount = CleanupNonExistentItems();
-
-        // Move grid files to storage (re-hide them) on startup
-        int hiddenCount = HideAllGridItemsOnStartup();
-
-        // Single save if anything changed
-        if (removedCount > 0 || hiddenCount > 0)
-            SaveConfig();
-
-        foreach (var grid in ActiveSpace.Grids)
-            SpawnWindow(grid);
-
-        // Restore tab groupings after all windows are spawned
-        RestoreGroupings();
-    }
-
-    /// Restore parent-child groupings and hide child windows
-    private void RestoreGroupings()
-    {
-        foreach (var space in _config.Spaces)
+        _actions = new()
         {
-            foreach (var grid in space.Grids)
-            {
-                // If this grid has child grids, hide them and refresh parent tabs
-                if (grid.ChildGridIds.Count > 0)
-                {
-                    // Hide all child windows
-                    foreach (var childId in grid.ChildGridIds)
-                    {
-                        var childWindow = GetWindowForGrid(childId);
-                        if (childWindow != null)
-                            childWindow.Hide();
-                    }
-
-                    // Tell parent to refresh tabs
-                    var parentWindow = GetWindowForGrid(grid.Id);
-                    if (parentWindow != null)
-                        parentWindow.RefreshTabs();
-                }
-            }
-        }
-    }
-
-    public void SaveConfig()
-    {
-        foreach (var w in _windows)
-            w.FlushPositionToData();
-        _configManager.Save(_config);
-    }
-
-    /// Move all grid files to storage (hide them) on startup
-    private int HideAllGridItemsOnStartup()
-    {
-        System.Diagnostics.Debug.WriteLine("HideAllGridItemsOnStartup called");
-        int count = 0;
-        
-        foreach (var space in _config.Spaces)
-        {
-            count += HideGridItemsOnStartup(space.Grids);
-        }
-        
-        System.Diagnostics.Debug.WriteLine($"Hid {count} items on startup");
-        return count;
-    }
-
-    private int HideGridItemsOnStartup(List<GridData> grids)
-    {
-        int count = 0;
-        foreach (var grid in grids)
-        {
-            foreach (var item in grid.Items)
-            {
-                // Skip Shell objects
-                if (item.Path.StartsWith("::"))
-                    continue;
-
-                // If OriginalPath exists, file is currently on desktop - move it to storage
-                if (!string.IsNullOrEmpty(item.OriginalPath) && File.Exists(item.OriginalPath))
-                {
-                    try
-                    {
-                        System.Diagnostics.Debug.WriteLine($"Moving to storage on startup: {item.OriginalPath}");
-                        string newPath = _fileStorage.MoveToStorage(item.OriginalPath);
-                        item.Path = newPath;
-                        System.Diagnostics.Debug.WriteLine($"  ✅ Now at: {newPath}");
-                        count++;
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"  ❌ Error moving to storage: {ex.Message}");
-                    }
-                }
-            }
-            
-            // Recursively hide child grids
-            if (grid.ChildGridIds.Count > 0)
-            {
-                foreach (var childId in grid.ChildGridIds)
-                {
-                    var childGrid = FindGridById(childId);
-                    if (childGrid != null)
-                    {
-                        count += HideGridItemsOnStartup([childGrid]);
-                    }
-                }
-            }
-        }
-        return count;
-    }
-
-    /// Move all grid files back to their original locations (called on app exit)
-    public void RestoreAllFilesFromStorage()
-    {
-        System.Diagnostics.Debug.WriteLine("RestoreAllFilesFromStorage called");
-        int restoredCount = 0;
-        
-        foreach (var space in _config.Spaces)
-        {
-            restoredCount += RestoreFilesFromGrids(space.Grids);
-        }
-        
-        System.Diagnostics.Debug.WriteLine($"Restored {restoredCount} files to original locations");
-    }
-
-    private int RestoreFilesFromGrids(List<GridData> grids)
-    {
-        int count = 0;
-        foreach (var grid in grids)
-        {
-            foreach (var item in grid.Items)
-            {
-                // Skip Shell objects only
-                if (item.Path.StartsWith("::"))
-                    continue;
-
-                // If OriginalPath exists, move file back from storage
-                if (!string.IsNullOrEmpty(item.OriginalPath))
-                {
-                    System.Diagnostics.Debug.WriteLine($"Restoring: {item.Path} → {item.OriginalPath}");
-                    if (_fileStorage.MoveFromStorage(item.Path, item.OriginalPath))
-                    {
-                        count++;
-                    }
-                }
-            }
-            
-            // Recursively restore from child grids
-            if (grid.ChildGridIds.Count > 0)
-            {
-                foreach (var childId in grid.ChildGridIds)
-                {
-                    var childGrid = FindGridById(childId);
-                    if (childGrid != null)
-                    {
-                        count += RestoreFilesFromGrids([childGrid]);
-                    }
-                }
-            }
-        }
-        return count;
-    }
-
-    /// Unhide all files that are in any grid (called on app exit)
-    public void UnhideAllGridItems()
-    {
-        int count = 0;
-        foreach (var space in _config.Spaces)
-            count += SetGridItemsHiddenState(space.Grids, hidden: false);
-        System.Diagnostics.Debug.WriteLine($"Unhid {count} items");
-    }
-
-    /// Hide all files that are in any grid
-    private void HideAllGridItems()
-    {
-        int count = 0;
-        foreach (var space in _config.Spaces)
-            count += SetGridItemsHiddenState(space.Grids, hidden: true);
-        System.Diagnostics.Debug.WriteLine($"Hid {count} items");
-    }
-
-    private int SetGridItemsHiddenState(List<GridData> grids, bool hidden)
-    {
-        int count = 0;
-        foreach (var grid in grids)
-        {
-            foreach (var item in grid.Items)
-            {
-                if (item.Path.StartsWith("::")) continue;
-                if (IsWindowsShortcut(item.Path)) continue;
-                if (!File.Exists(item.Path) && !Directory.Exists(item.Path)) continue;
-
-                Win32Helper.SetFileHidden(item.Path, hidden);
-                count++;
-            }
-
-            foreach (var childId in grid.ChildGridIds)
-            {
-                var childGrid = FindGridById(childId);
-                if (childGrid != null)
-                    count += SetGridItemsHiddenState([childGrid], hidden);
-            }
-        }
-        return count;
-    }
-
-    /// Remove non-existent items from all grids to prevent errors
-    private int CleanupNonExistentItems()
-    {
-        System.Diagnostics.Debug.WriteLine("CleanupNonExistentItems called");
-        int removedCount = 0;
-        
-        foreach (var space in _config.Spaces)
-        {
-            removedCount += CleanupGridItems(space.Grids);
-        }
-        
-        if (removedCount > 0)
-        {
-            System.Diagnostics.Debug.WriteLine($"Removed {removedCount} non-existent items from config");
-        }
-        return removedCount;
-    }
-
-    /// Public method to cleanup and unhide safely (called on exit)
-    public void CleanupAndUnhideAll()
-    {
-        System.Diagnostics.Debug.WriteLine("CleanupAndUnhideAll called");
-        // First cleanup non-existent items
-        int removed = CleanupNonExistentItems();
-        if (removed > 0)
-        {
-            System.Diagnostics.Debug.WriteLine($"Cleaned {removed} items before unhiding");
-        }
-        // Then unhide what remains (only valid files)
-        UnhideAllGridItems();
-    }
-
-    /// Check if path is a Windows .lnk shortcut (not .url internet shortcuts)
-    private static bool IsWindowsShortcut(string path)
-    {
-        return path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private int CleanupGridItems(List<GridData> grids)
-    {
-        int count = 0;
-        foreach (var grid in grids)
-        {
-            // DETECT BROKEN ITEMS: If Path == OriginalPath, it means the move to storage failed
-            var brokenItems = grid.Items.Where(item =>
-                !item.Path.StartsWith("::") &&
-                !string.IsNullOrEmpty(item.OriginalPath) &&
-                item.Path == item.OriginalPath &&
-                !File.Exists(item.Path) &&
-                !Directory.Exists(item.Path)
-            ).ToList();
-
-            foreach (var item in brokenItems)
-            {
-                System.Diagnostics.Debug.WriteLine($"❌ BROKEN ITEM (move to storage failed): {item.Name} at {item.Path}");
-                grid.Items.Remove(item);
-                count++;
-            }
-
-            // Remove items that don't exist and aren't shell objects
-            // Check both Path (storage location) and OriginalPath (original location)
-            var itemsToRemove = grid.Items.Where(item =>
-                !item.Path.StartsWith("::") &&
-                !File.Exists(item.Path) &&
-                !Directory.Exists(item.Path) &&
-                !File.Exists(item.OriginalPath ?? "") &&
-                !Directory.Exists(item.OriginalPath ?? "")
-            ).ToList();
-
-            foreach (var item in itemsToRemove)
-            {
-                System.Diagnostics.Debug.WriteLine($"Removing non-existent item: {item.Path} (original: {item.OriginalPath})");
-                grid.Items.Remove(item);
-                count++;
-            }
-
-            // Recursively cleanup child grids
-            if (grid.ChildGridIds.Count > 0)
-            {
-                foreach (var childId in grid.ChildGridIds)
-                {
-                    var childGrid = FindGridById(childId);
-                    if (childGrid != null)
-                    {
-                        count += CleanupGridItems([childGrid]);
-                    }
-                }
-            }
-        }
-        return count;
-    }
-
-    // ─── Theme ──────────────────────────────────────────────────────────────
-
-    public ThemeConfig GetTheme() => _config.Theme;
-
-    public void ApplyTheme(ThemeConfig theme)
-    {
-        _config.Theme = theme;
-        ThemeService.Apply(theme);
-        SaveConfig();
-    }
-
-    // ─── Grids ─────────────────────────────────────────────────────────────
-
-    public GridWindow CreateGrid()
-    {
-        var data = new GridData { Title = "New Grid", X = 200, Y = 200, Width = 220, Height = 200 };
-        ActiveSpace.Grids.Add(data);
-        var w = SpawnWindow(data);
-        SaveConfig();
-        return w;
-    }
-
-    /// Creates a grid at a position drawn by the user on the desktop (WPF DIPs).
-    public GridWindow CreateGridAtRect(Rect rect)
-    {
-        var data = new GridData
-        {
-            Title  = "New Grid",
-            X      = rect.X,
-            Y      = rect.Y,
-            Width  = Math.Max(130, rect.Width  - 8),
-            Height = Math.Max(80,  rect.Height - 12),
+            ["peek"]   = ("Bring grids in front of your windows", "Ctrl+Alt+Space", TogglePeek),
+            ["search"] = ("Search your grids", "Ctrl+Alt+F", () => SearchRequested?.Invoke()),
+            ["hide"]   = ("Hide or show grids and icons", "", ToggleAll),
+            ["roll"]   = ("Roll up or open all grids", "", ToggleRollUp),
+            ["space"]  = ("Next space", "", NextSpace),
+            ["grid"]   = ("New grid", "", () => CreateGrid()),
         };
-        ActiveSpace.Grids.Add(data);
-        var w = SpawnWindow(data);
-        w.BeginEditTitlePublic(); // immediately rename
-        SaveConfig();
-        return w;
     }
 
-    /// Returns physical-pixel bounds of all open grid windows (for hit-test in draw service).
-    public IEnumerable<Win32Helper.RECT> GetGridBounds()
+    // ─── Start and exit ─────────────────────────────────────────────────────
+
+    public void Load() => Config = _configs.Load();
+
+    public void Start()
     {
-        foreach (var w in _windows)
+        Load();
+        ThemeService.Apply(Config.Theme);
+
+        var orphans = _storage.FindOrphans(Config);
+        foreach (var space in Config.Spaces) GridTabs.Repair(space);
+        if (orphans.Count > 0)
+            ActiveSpace.Grids.Add(new GridData { Title = "Recovered", X = 240, Y = 160, Width = 360, Height = 240, Items = orphans });
+
+        _storage.HideAll(Config);
+        Save();
+
+        _bottomMarker = new HwndSource(new HwndSourceParameters("DeskManagerMarker", 0, 0) { WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x80 });
+        Win32Helper.SetLayer(_bottomMarker.Handle, Win32Helper.HWND_BOTTOM);
+        _foregroundHook = Win32Helper.SetWinEventHook(3, 3, IntPtr.Zero, _onForeground, 0, 0, 0);
+
+        SyncWindows();
+        foreach (var watcher in _desktopWatchers) watcher.EnableRaisingEvents = true;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Application.Current?.Dispatcher.BeginInvoke(() =>
         {
-            Win32Helper.GetWindowRect(w.Hwnd, out var r);
-            yield return r;
+            foreach (var window in _windows) { window.PlaceForDisplay(); window.Refresh(); }
+        });
+
+        RegisterHotkeys();
+        ComponentDispatcher.ThreadPreprocessMessage += (ref MSG msg, ref bool handled) =>
+        {
+            if (msg.message != Win32Helper.WM_HOTKEY) return;
+            _actions.ElementAt((int)msg.wParam - 1).Value.Run();
+            handled = true;
+        };
+    }
+
+    /// Puts every file back on the desktop. Safe to call more than once.
+    public void Close()
+    {
+        if (_closed) return;
+        _closed = true;
+        Win32Helper.UnhookWinEvent(_foregroundHook);
+        foreach (var watcher in _desktopWatchers) watcher.Dispose();
+        if (!IconsVisible) Win32Helper.ShowDesktopIcons(true);
+        foreach (var window in _windows) window.SaveGeometry();
+        _storage.RestoreAll(Config.Spaces.SelectMany(s => s.Grids));
+        Save();
+    }
+
+    public void Save()
+    {
+        _saveTimer.Stop();
+        try { _configs.Save(Config); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Notify($"Couldn't save your settings: {e.Message}"); }
+    }
+
+    public void SaveSoon() { _saveTimer.Stop(); if (!_closed) _saveTimer.Start(); }
+
+    public void Notify(string message) => Notified?.Invoke(message);
+    public void OpenSettings() => SettingsRequested?.Invoke();
+
+    // ─── Keyboard shortcuts ─────────────────────────────────────────────────
+
+    public string HotkeyOf(string action) => Config.Hotkeys.GetValueOrDefault(action, _actions[action].Default);
+
+    public void SetHotkey(string action, string keys)
+    {
+        Config.Hotkeys[action] = keys;
+        RegisterHotkeys();
+        SaveSoon();
+    }
+
+    /// Off while the settings record new keys, so pressing a taken shortcut doesn't run it.
+    public void RegisterHotkeys(bool on = true)
+    {
+        BlockedHotkeys.Clear();
+        int id = 0;
+        foreach (var action in _actions.Keys)
+        {
+            Win32Helper.UnregisterHotKey(IntPtr.Zero, ++id);
+            if (!on || HotkeyOf(action) is not { Length: > 0 } keys) continue;
+            var gesture = (KeyGesture)new KeyGestureConverter().ConvertFromInvariantString(keys)!;
+            if (!Win32Helper.RegisterHotKey(IntPtr.Zero, id, 0x4000 | (uint)gesture.Modifiers, (uint)KeyInterop.VirtualKeyFromKey(gesture.Key)))
+                BlockedHotkeys.Add(action);
         }
     }
 
-    public void DeleteGrid(GridWindow window)
+    // ─── Windows ────────────────────────────────────────────────────────────
+
+    private void SyncWindows()
     {
-        // Restore all items in this grid (and child grids) back to their original locations
-        RestoreFilesFromGrids([window.GridData]);
+        var roots = GridTabs.Roots(ActiveSpace);
+        foreach (var window in _windows.Where(w => !roots.Contains(w.Root)).ToList())
+        {
+            _windows.Remove(window);
+            window.Close();
+        }
+        foreach (var window in _windows) window.Refresh();
+        foreach (var root in roots.Where(r => _windows.All(w => w.Root != r)))
+        {
+            var window = new GridWindow(root, this);
+            _windows.Add(window);
+            if (GridsVisible) window.Show();
+        }
+        SaveSoon();
+    }
 
-        ActiveSpace.Grids.Remove(window.GridData);
-        _windows.Remove(window);
-        window.ForceClose();
-        SaveConfig();
+    public IEnumerable<GridWindow> VisibleWindows => _windows.Where(w => w.IsVisible);
 
-        Win32Helper.RefreshDesktop();
+    public GridWindow? TabTargetAt(GridWindow moving, Win32Helper.POINT point) =>
+        VisibleWindows.FirstOrDefault(w => w != moving && w.TitleContains(point));
+
+    public void HighlightTabTarget(GridWindow? target)
+    {
+        foreach (var window in _windows) window.SetTabTarget(window == target);
+    }
+
+    public void ShowDockPreview(Rect? bar)
+    {
+        if (bar == null) { _dockPreview?.Hide(); return; }
+        _dockPreview ??= new DrawingOverlay();
+        if (!_dockPreview.IsVisible) _dockPreview.BeginDraw();
+        _dockPreview.UpdateDraw(bar.Value);
+    }
+
+    private void UpdateLayer()
+    {
+        if (_closed) return;
+        Win32Helper.GetWindowThreadProcessId(Win32Helper.GetForegroundWindow(), out int pid);
+        if (pid == Environment.ProcessId) return;
+        _peeking = false;
+        // "Show desktop" raises the desktop a moment after it takes focus.
+        Application.Current.Dispatcher.InvokeAsync(async () =>
+        {
+            ApplyLayer();
+            await Task.Delay(200);
+            ApplyLayer();
+        });
+    }
+
+    private void ApplyLayer()
+    {
+        bool raise = _peeking || Win32Helper.IsBehindDesktop(_bottomMarker!.Handle);
+        if (raise == Raised) return;
+        Raised = raise;
+        foreach (var window in _windows) window.ApplyLayer();
+    }
+
+    private void TogglePeek()
+    {
+        _peeking = !_peeking;
+        if (_peeking && !GridsVisible) SetVisible(grids: true, icons: IconsVisible);
+        ApplyLayer();
+    }
+
+    private void SetVisible(bool grids, bool icons)
+    {
+        if (grids != GridsVisible)
+            foreach (var window in _windows)
+                if (grids) window.Show(); else window.Hide();
+        if (icons != IconsVisible) Win32Helper.ShowDesktopIcons(icons);
+        GridsVisible = grids;
+        IconsVisible = icons;
     }
 
     public void ToggleAll()
     {
-        _allVisible = !_allVisible;
-        
-        // Only toggle parent grids (not tab children)
-        foreach (var w in _windows)
-        {
-            // Skip if this grid is a child of another grid (tab)
-            if (w.GridData.ParentGridId != null)
-                continue;
-                
-            if (_allVisible) w.Show();
-            else w.Hide();
-        }
-        
-        // Toggle desktop icons as well
-        Win32Helper.ToggleDesktopIcons(_allVisible);
-        System.Diagnostics.Debug.WriteLine($"🔄 ToggleAll - Grids AND Desktop Icons: {_allVisible}");
-        ShowNotification(_allVisible ? "Grids und Desktop Icons eingeblendet " : "Grids und Desktop Icons ausgeblendet ");
-    }
-
-    public void ToggleGrids()
-    {
-        // Toggle grids AND desktop icons (same as ToggleAll)
-        ToggleAll();
+        bool show = !GridsVisible;
+        SetVisible(show, show);
+        if (!show) Notify("Grids and desktop icons are hidden. Ctrl + double-click the desktop to bring them back.");
     }
 
     public void ToggleDesktopIcons()
     {
-        // Toggle ONLY desktop icons, keep grids visible
-        _desktopIconsVisible = !_desktopIconsVisible;
-        Win32Helper.ToggleDesktopIcons(_desktopIconsVisible);
-        System.Diagnostics.Debug.WriteLine($"🖥️ Desktop Icons toggled - visible: {_desktopIconsVisible}");
-        ShowNotification(_desktopIconsVisible ? "Desktop Icons eingeblendet " : "Desktop Icons ausgeblendet ");
+        SetVisible(GridsVisible, !IconsVisible);
+        if (!IconsVisible) Notify("Desktop icons are hidden. Ctrl + right double-click the desktop to bring them back.");
     }
 
-    public void ToggleAllCollapse()
+    public void ToggleRollUp()
     {
-        bool anyOpen = _windows.Any(w => !w.IsCollapsed);
-        if (anyOpen) CollapseAll();
-        else         ExpandAll();
+        bool rollUp = _windows.Any(w => !w.Root.Collapsed);
+        foreach (var window in _windows) window.SetCollapsed(rollUp, pinned: !rollUp);
     }
 
-    public void CollapseAll()
+    // ─── Grids ──────────────────────────────────────────────────────────────
+
+    public void CreateGrid(Rect? area = null)
     {
-        foreach (var w in _windows)
+        var r = area ?? new Rect(240, 160, 300, 220);
+        var grid = new GridData { X = r.X, Y = r.Y, Width = Math.Max(140, r.Width - 8), Height = Math.Max(90, r.Height - 12) };
+        ActiveSpace.Grids.Add(grid);
+        if (!GridsVisible) SetVisible(grids: true, icons: IconsVisible);
+        SyncWindows();
+        _windows.First(w => w.Root == grid).BeginRename();
+    }
+
+    public void DeleteGrid(GridData grid)
+    {
+        ReturnFiles([grid]);
+        GridTabs.Remove(ActiveSpace, grid);
+        SyncWindows();
+    }
+
+    public void Group(GridData target, GridData moved)
+    {
+        GridTabs.Group(ActiveSpace, target, moved);
+        SyncWindows();
+        _windows.First(w => w.Root == target).Select(moved);
+    }
+
+    public void Detach(GridData grid, GridWindow from)
+    {
+        GridTabs.Detach(ActiveSpace, grid);
+        (grid.X, grid.Y, grid.Collapsed) = (from.Left + 40, from.Top + 40, false);
+        SyncWindows();
+    }
+
+    // ─── Items ──────────────────────────────────────────────────────────────
+
+    public void AddFiles(GridData grid, IEnumerable<string> paths, int index)
+    {
+        foreach (var path in paths.Where(ItemStorage.Exists))
         {
-            if (!w.IsCollapsed)
-                w.Dispatcher.Invoke(() => w.PublicCollapse());
+            if (grid.Items.Any(i => Same(i.Path, path) || Same(i.OriginalPath, path))) continue;
+            AddItem(grid, path, _storage.Store(path), index++);
         }
-        SaveConfig();
+        SaveSoon();
     }
 
-    public void ExpandAll()
-    {
-        // Expand all grid windows (opposite of collapse)
-        System.Diagnostics.Debug.WriteLine($"🔓 ExpandAll() called - found {_windows.Count} windows");
-        
-        int expandedCount = 0;
-        foreach (var w in _windows)
+    private static void AddItem(GridData grid, string path, string? stored, int index) =>
+        grid.Items.Insert(Math.Min(index, grid.Items.Count), new IconItemData
         {
-            System.Diagnostics.Debug.WriteLine($"  • {w.GridData.Title}: IsCollapsed={w.IsCollapsed}");
-            // Call Expand method if the window is collapsed
-            if (w.IsCollapsed)
-            {
-                System.Diagnostics.Debug.WriteLine($"    → Calling PublicExpand()");
-                try
-                {
-                    // Ensure UI updates happen on the main thread
-                    w.Dispatcher.Invoke(() =>
-                    {
-                        w.PublicExpand();
-                    });
-                    expandedCount++;
-                    System.Diagnostics.Debug.WriteLine($"    ✅ Expanded successfully");
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"    ❌ Error expanding: {ex.Message}");
-                }
-            }
+            Name = DisplayName(path), Path = stored ?? path, OriginalPath = stored == null ? null : path
+        });
+
+    public void Open(IconItemData item)
+    {
+        item.Opened++;
+        item.LastOpened = DateTime.Now;
+        SaveSoon();
+        Launch(item.Path);
+    }
+
+    public void Launch(string path)
+    {
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) ?? "" }); }
+        catch (Win32Exception e) when (e.NativeErrorCode == 1223) { } // the person cancelled the admin prompt
+        catch (Exception e) when (e is Win32Exception or IOException) { Notify($"Couldn't open {Path.GetFileName(path)}: {e.Message}"); }
+    }
+
+    /// Creates the link on the desktop first, so it is handled like any other file.
+    public void AddWebLink(GridData grid, Uri uri)
+    {
+        var path = Path.Combine(_desktops[0], uri.Host.Replace("www.", "") + ".url");
+        for (int n = 2; ItemStorage.Exists(path); n++) path = Path.Combine(_desktops[0], $"{uri.Host} ({n}).url");
+        _returned.Add(path); // not a file to sort automatically
+        File.WriteAllText(path, $"[InternetShortcut]\r\nURL={uri.AbsoluteUri}\r\n");
+        AddFiles(grid, [path], grid.Items.Count);
+    }
+
+    public bool RemoveItem(GridData grid, IconItemData item)
+    {
+        if (!_storage.Restore(item))
+        {
+            Notify($"{item.Name} is in use. Close it, then try again.");
+            return false;
         }
-        
-        System.Diagnostics.Debug.WriteLine($"  ✅ Expanded {expandedCount} grids total");
-        SaveConfig();
-    }
-    // ─── Spaces ─────────────────────────────────────────────────────────────
-
-    public SpaceData CreateSpace(string name)
-    {
-        var space = new SpaceData { Name = name };
-        _config.Spaces.Add(space);
-        SaveConfig();
-        SpacesChanged?.Invoke();
-        return space;
+        if (item.OriginalPath != null) _returned.Add(item.OriginalPath);
+        grid.Items.Remove(item);
+        SaveSoon();
+        return true;
     }
 
-    public void RenameSpace(string spaceId, string name)
+    private void ReturnFiles(List<GridData> grids)
     {
-        var s = _config.Spaces.FirstOrDefault(x => x.Id == spaceId);
-        if (s is null) return;
-        s.Name = name;
-        SaveConfig();
-        SpacesChanged?.Invoke();
+        _storage.RestoreAll(grids);
+        foreach (var item in grids.SelectMany(g => g.Items))
+            if (item.OriginalPath != null) _returned.Add(item.OriginalPath);
     }
 
-    public void DeleteSpace(string spaceId)
+    public static string DisplayName(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".lnk" or ".url" or ".exe"
+            ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path);
+
+    private static bool Same(string? a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// Waits a moment so downloads can finish and new files can be named.
+    private void CollectLater(string path) => Application.Current?.Dispatcher.InvokeAsync(async () =>
     {
-        if (_config.Spaces.Count <= 1) return;
-
-        if (_config.ActiveSpaceId == spaceId)
-            SwitchSpace(_config.Spaces.First(s => s.Id != spaceId).Id);
-
-        _config.Spaces.RemoveAll(s => s.Id == spaceId);
-        SaveConfig();
-        SpacesChanged?.Invoke();
-    }
-
-    public void SwitchSpace(string spaceId)
-    {
-        if (_config.ActiveSpaceId == spaceId) return;
-
-        foreach (var w in _windows) w.FlushPositionToData();
-        foreach (var w in _windows.ToList()) w.ForceClose();
-        _windows.Clear();
-
-        _config.ActiveSpaceId = spaceId;
-
-        foreach (var grid in ActiveSpace.Grids)
-            SpawnWindow(grid);
-
-        SaveConfig();
-        SpacesChanged?.Invoke();
-    }
-
-    // ─── Helpers ────────────────────────────────────────────────────────────
-
-    private SpaceData ActiveSpace =>
-        _config.Spaces.FirstOrDefault(s => s.Id == _config.ActiveSpaceId)
-        ?? _config.Spaces[0];
-
-    private GridWindow SpawnWindow(GridData data)
-    {
-        var w = new GridWindow(data, this);
-        w.Show();
-        _windows.Add(w);
-        return w;
-    }
-
-    // ─── Grid Grouping ──────────────────────────────────────────────────────
-
-    public void GroupGrids(GridData parentGrid, GridData childGrid)
-    {
-        // Make child a tab of parent
-        if (parentGrid.ChildGridIds.Contains(childGrid.Id)) return;
-        
-        // If child already has a parent, remove it from old parent
-        if (childGrid.ParentGridId != null)
+        for (int attempt = 0; attempt < 5; attempt++)
         {
-            var oldParent = FindGridById(childGrid.ParentGridId);
-            if (oldParent != null)
-                oldParent.ChildGridIds.Remove(childGrid.Id);
-        }
+            await Task.Delay(4000);
+            if (_closed || _returned.Contains(path) || !File.Exists(path)) return;
+            var grid = ActiveSpace.Grids.FirstOrDefault(g => g.FolderPath == null && GridContent.MatchesTypes(g.AutoCollect, path))
+                       ?? (Config.AutoOrganize && Organizer.CategoryOf(path) is { } category ? GridFor(category) : null);
+            if (grid == null) return;
+            if (_storage.Store(path) is not { } stored) continue;
 
-        parentGrid.ChildGridIds.Add(childGrid.Id);
-        childGrid.ParentGridId = parentGrid.Id;
-
-        // Hide the child window
-        var childWindow = _windows.FirstOrDefault(w => w.GridData.Id == childGrid.Id);
-        if (childWindow != null)
-            childWindow.Hide();
-
-        // Notify parent window to update tabs and bring to front
-        var parentWindow = _windows.FirstOrDefault(w => w.GridData.Id == parentGrid.Id);
-        if (parentWindow != null)
-        {
-            parentWindow.RefreshTabs();
-            parentWindow.Activate();
-            parentWindow.Focus();
-        }
-
-        SaveConfig();
-    }
-
-    public void UngroupGrid(GridData childGrid)
-    {
-        if (childGrid.ParentGridId == null) return;
-
-        var parentGrid = FindGridById(childGrid.ParentGridId);
-        if (parentGrid != null)
-        {
-            parentGrid.ChildGridIds.Remove(childGrid.Id);
-            childGrid.ParentGridId = null;
-
-            // Show the child window again
-            var childWindow = _windows.FirstOrDefault(w => w.GridData.Id == childGrid.Id);
-            if (childWindow != null)
-                childWindow.Show();
-
-            // Update parent tabs
-            var parentWindow = _windows.FirstOrDefault(w => w.GridData.Id == parentGrid.Id);
-            if (parentWindow != null)
-                parentWindow.RefreshTabs();
-        }
-
-        SaveConfig();
-    }
-
-    public GridData? FindGridById(string gridId)
-    {
-        foreach (var space in _config.Spaces)
-        {
-            var grid = FindGridInList(space.Grids, gridId);
-            if (grid != null) return grid;
-        }
-        return null;
-    }
-
-    private GridData? FindGridInList(List<GridData> grids, string gridId)
-    {
-        foreach (var grid in grids)
-        {
-            if (grid.Id == gridId) return grid;
-            // Check recursively in nested grids if needed
-        }
-        return null;
-    }
-
-    public GridWindow? GetWindowForGrid(string gridId)
-    {
-        return _windows.FirstOrDefault(w => w.GridData.Id == gridId);
-    }
-
-    /// Close all open grid windows
-    public void CloseAllGridWindows()
-    {
-        System.Diagnostics.Debug.WriteLine($"Closing {_windows.Count} grid windows...");
-        foreach (var window in _windows.ToList())
-        {
-            window.Close();
-        }
-        _windows.Clear();
-        System.Diagnostics.Debug.WriteLine("✅ All windows closed");
-    }
-
-    /// Delete all grids from all spaces
-    public void ClearAllGrids()
-    {
-        System.Diagnostics.Debug.WriteLine("Clearing all grids...");
-        int gridCount = 0;
-        foreach (var space in _config.Spaces)
-        {
-            gridCount += space.Grids.Count;
-            space.Grids.Clear();
-        }
-        SaveConfig();
-        System.Diagnostics.Debug.WriteLine($"✅ Cleared {gridCount} grids");
-    }
-
-    /// Show Windows Toast Notification (only if enabled)
-    private void ShowNotification(string message)
-    {
-        // Check if notifications are enabled
-        if (!_config.NotificationsEnabled)
-        {
-            System.Diagnostics.Debug.WriteLine($"📢 Notification disabled: {message}");
+            AddItem(grid, path, stored, grid.Items.Count);
+            SyncWindows();
             return;
         }
+    });
 
-        try
+    // ─── Organize ───────────────────────────────────────────────────────────
+
+    /// Files lying on the desktop, by category.
+    public ILookup<string, string> DesktopFiles() => _desktops.Where(Directory.Exists)
+        .SelectMany(d => GridContent.ListFolder(d, ""))
+        .Select(p => (Path: p, Category: Organizer.CategoryOf(p)))
+        .Where(f => f.Category != null).ToLookup(f => f.Category!, f => f.Path);
+
+    public GridData? TargetOf(string category)
+    {
+        var id = Config.Categories.GetValueOrDefault(category, "");
+        return Config.Spaces.SelectMany(s => s.Grids).FirstOrDefault(g => g.Id == id)
+               ?? (id == "-" ? null : ActiveSpace.Grids.FirstOrDefault(g => g.FolderPath == null && g.Title.Equals(category, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private GridData? GridFor(string category)
+    {
+        if (Config.Categories.GetValueOrDefault(category) == "-") return null;
+        var grid = TargetOf(category);
+        if (grid == null)
         {
-            System.Diagnostics.Debug.WriteLine($"📢 Showing notification: {message}");
-            
-            // Run on background thread
-            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            var spot = FreeSpot(new Size(348, 232));
+            grid = new GridData { Title = category, X = spot.X, Y = spot.Y, Width = 340, Height = 220 };
+            ActiveSpace.Grids.Add(grid);
+        }
+        Config.Categories[category] = grid.Id;
+        return grid;
+    }
+
+    /// First place without another grid, starting at the top right.
+    private Point FreeSpot(Size size)
+    {
+        var area = SystemParameters.WorkArea;
+        var taken = GridTabs.Roots(ActiveSpace).Select(g => new Rect(g.X, g.Y, g.Width + 8, g.Height + 12)).ToList();
+        for (double x = area.Right - size.Width - 24; x > area.Left; x -= 20)
+            for (double y = area.Top + 24; y + size.Height < area.Bottom - 24; y += 20)
+                if (!taken.Any(t => t.IntersectsWith(new Rect(new Point(x, y), size)))) return new Point(x, y);
+        return new Point(area.Left + 60 + taken.Count * 24, area.Top + 60 + taken.Count * 24);
+    }
+
+    public const string UndoLayout = "Before organizing";
+
+    /// Returns how many files were sorted and how many had to stay.
+    public (int Moved, int Stayed) OrganizeDesktop()
+    {
+        _layouts.Save(UndoLayout, Config.Spaces);
+        int moved = 0, stayed = 0;
+        foreach (var category in DesktopFiles())
+        {
+            if (Config.Categories.GetValueOrDefault(category.Key) == "-") continue;
+            foreach (var path in category)
             {
-                try
-                {
-                    // Get app icon path (relative to installation directory)
-                    var iconPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.ico");
-                    var iconUri = new Uri(iconPath, UriKind.Absolute).AbsoluteUri;
-                    
-                    // Simple PowerShell command to show a toast notification
-                    string psCommand = $@"
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml(@'
-<toast duration='short'>
-    <visual>
-        <binding template='ToastImageAndText02'>
-            <image id='1' src='{iconUri}' />
-            <text id='1'>DeskManager</text>
-            <text id='2'>{message}</text>
-        </binding>
-    </visual>
-</toast>
-'@)
-
-$toast = New-Object Windows.UI.Notifications.ToastNotification($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('DeskManager').Show($toast)
-";
-
-                    var psi = new System.Diagnostics.ProcessStartInfo
-                    {
-                        FileName = "powershell.exe",
-                        Arguments = $"-NoProfile -Command \"{psCommand}\"",
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        CreateNoWindow = true,
-                        WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
-                    };
-
-                    using (var process = System.Diagnostics.Process.Start(psi))
-                    {
-                        if (process != null)
-                        {
-                            string output = process.StandardOutput.ReadToEnd();
-                            string error = process.StandardError.ReadToEnd();
-                            process.WaitForExit(3000);
-
-                            if (!string.IsNullOrEmpty(error))
-                            {
-                                System.Diagnostics.Debug.WriteLine($"⚠️ PowerShell Error: {error}");
-                            }
-                            else
-                            {
-                                System.Diagnostics.Debug.WriteLine($"✅ Notification sent successfully");
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"❌ Notification error: {ex.Message}");
-                }
-            });
+                if (Config.Spaces.SelectMany(s => s.Grids).SelectMany(g => g.Items).Any(i => Same(i.Path, path))) continue;
+                if (_storage.Store(path) is not { } stored) { stayed++; continue; }
+                var grid = GridFor(category.Key)!;
+                AddItem(grid, path, stored, grid.Items.Count);
+                moved++;
+            }
         }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"❌ Notification queue error: {ex.Message}");
-        }
+        SyncWindows();
+        Save();
+        return (moved, stayed);
+    }
+
+    public bool RestoreLayout(string name)
+    {
+        if (_layouts.Load(name) is not { Count: > 0 } spaces) return false;
+        ReturnFiles(Config.Spaces.SelectMany(s => s.Grids).ToList());
+        Config.Spaces = spaces;
+        foreach (var space in spaces) GridTabs.Repair(space);
+        if (spaces.All(s => s.Id != Config.ActiveSpaceId)) Config.ActiveSpaceId = spaces[0].Id;
+        _storage.HideAll(Config);
+        SwitchSpace(Config.ActiveSpaceId);
+        Save();
+        return true;
+    }
+
+    // ─── Spaces ─────────────────────────────────────────────────────────────
+
+    public void CreateSpace(string name)
+    {
+        var space = new SpaceData { Name = name };
+        Config.Spaces.Add(space);
+        SwitchSpace(space.Id);
+    }
+
+    public void RenameSpace(SpaceData space, string name)
+    {
+        space.Name = name;
+        SaveSoon();
+        SpacesChanged?.Invoke();
+    }
+
+    public void DeleteSpace(SpaceData space)
+    {
+        if (Config.Spaces.Count == 1) return;
+        ReturnFiles(space.Grids);
+        Config.Spaces.Remove(space);
+        SwitchSpace(space.Id == Config.ActiveSpaceId ? Config.Spaces[0].Id : Config.ActiveSpaceId);
+    }
+
+    private void NextSpace()
+    {
+        int next = (Config.Spaces.IndexOf(ActiveSpace) + 1) % Config.Spaces.Count;
+        SwitchSpace(Config.Spaces[next].Id);
+    }
+
+    public void SwitchSpace(string id)
+    {
+        Config.ActiveSpaceId = id;
+        SyncWindows();
+        SpacesChanged?.Invoke();
+    }
+
+    // ─── Settings ───────────────────────────────────────────────────────────
+
+    public void ApplyTheme()
+    {
+        ThemeService.Apply(Config.Theme);
+        foreach (var window in _windows) window.Refresh();
+        SaveSoon();
+    }
+
+    public void Reset()
+    {
+        ReturnFiles(Config.Spaces.SelectMany(s => s.Grids).ToList());
+        Config.Spaces = [new SpaceData { Name = "Default" }];
+        Config.Theme = new ThemeConfig();
+        ThemeService.Apply(Config.Theme);
+        SwitchSpace(Config.Spaces[0].Id);
     }
 }

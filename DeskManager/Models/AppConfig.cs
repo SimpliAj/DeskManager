@@ -6,6 +6,21 @@ public class AppConfig
     public string ActiveSpaceId { get; set; } = "";
     public ThemeConfig Theme { get; set; } = new();
     public bool NotificationsEnabled { get; set; } = true;
+    public bool LockGrids { get; set; }
+
+    /// Keep sorting new desktop files into grids by category.
+    public bool AutoOrganize { get; set; }
+
+    /// Category name → grid id. "" = a new grid, "-" = leave these files on the desktop.
+    public Dictionary<string, string> Categories { get; set; } = [];
+
+    /// Action name → keys, e.g. "Ctrl+Alt+Space". "" = no shortcut.
+    public Dictionary<string, string> Hotkeys { get; set; } = [];
+
+    public bool CheckForUpdates { get; set; } = true;
+    public bool InstallUpdates { get; set; }
+    public string SkippedVersion { get; set; } = "";
+    public string LastVersion { get; set; } = "";
 }
 
 public class SpaceData
@@ -13,53 +28,67 @@ public class SpaceData
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string Name { get; set; } = "Space 1";
     public List<GridData> Grids { get; set; } = [];
-    public List<FenceData> Fences { get; set; } = [];
 }
 
 public class ThemeConfig
 {
-    public string GridBackground { get; set; } = "#D01A1A2E";
-    public string TitleBarColor   { get; set; } = "#BB0F3460";
-    public string BorderColor     { get; set; } = "#7037474E";
-    public string TextColor       { get; set; } = "#EEE0E0E0";
+    public string GridBackground { get; set; } = "#D9262B31";
+    public string TitleBarColor  { get; set; } = "#F0313840";
+    public string BorderColor    { get; set; } = "#40AEBBC7";
+    public string TextColor      { get; set; } = "#FFF1F4F6";
+    public double CornerRadius   { get; set; } = 8;
+    public int    IconSize       { get; set; } = 40;
 
+    /// Empty = icons keep their own colors.
+    public string IconTint       { get; set; } = "";
+    public int    TintStrength   { get; set; } = 80;
 }
+
+public enum GridEdge { None, Top, Bottom, Left, Right }
+
+public enum SortMode { Manual, Name, MostUsed, LeastUsed, RecentlyUsed, Newest, Type }
 
 public class GridData
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
-    public string Title { get; set; } = "New Grid";
+    public string Title { get; set; } = "New grid";
     public double X { get; set; } = 100;
     public double Y { get; set; } = 100;
     public double Width { get; set; } = 220;
     public double Height { get; set; } = 200;
-    public bool Collapsed { get; set; } = false;
+    public bool Collapsed { get; set; }
     public string? FolderPath { get; set; }
     public List<IconItemData> Items { get; set; } = [];
-    
-    // For tabbed/grouped grids
+
     public List<string> ChildGridIds { get; set; } = [];
     public string? ParentGridId { get; set; }
-}
 
-public class FenceData
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString();
-    public string Title { get; set; } = "New Fence";
-    public double X { get; set; } = 100;
-    public double Y { get; set; } = 100;
-    public double Width { get; set; } = 220;
-    public double Height { get; set; } = 200;
-    public bool Collapsed { get; set; } = false;
-    public string? FolderPath { get; set; }
-    public List<IconItemData> Items { get; set; } = [];
+    public string? Color { get; set; }
+
+    /// null = same as all grids, "" = no tint, otherwise a hex color.
+    public string? IconTint { get; set; }
+
+    /// File types collected from the desktop, e.g. "pdf, jpg".
+    public string? AutoCollect { get; set; }
+
+    public SortMode Sort { get; set; }
+    public bool HideNames { get; set; }
+
+    /// Screen edge the grid is docked to. null = saved by a version that didn't store it.
+    public GridEdge? Edge { get; set; }
+
+    /// Position per monitor setup: [x, y].
+    public Dictionary<string, double[]> Places { get; set; } = [];
 }
 
 public class IconItemData
 {
     public string Name { get; set; } = "";
     public string Path { get; set; } = "";
-    public string? OriginalPath { get; set; } // Original location before moving to grid storage
-    public double? DesktopX { get; set; } // Desktop screen position X
-    public double? DesktopY { get; set; } // Desktop screen position Y
+
+    /// Where the file returns to. null = the item only points at a file that was never moved.
+    public string? OriginalPath { get; set; }
+
+    public int Opened { get; set; }
+    public DateTime? LastOpened { get; set; }
 }

@@ -1,0 +1,24 @@
+<Window x:Class="DeskManager.Windows.UpdateWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DeskManager update" Width="520" Height="560" MinWidth="420" MinHeight="360" WindowStartupLocation="CenterScreen"
+        Background="{StaticResource Ground}" Foreground="{StaticResource Ink}" FontFamily="{StaticResource UiFont}" FontSize="13" UseLayoutRounding="True">
+    <DockPanel Margin="26,22,26,24">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock x:Name="Heading" FontFamily="{StaticResource TitleFont}" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock x:Name="Subtitle" Foreground="{StaticResource Muted}" Margin="0,4,0,16"/>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,18,0,0">
+            <TextBlock x:Name="Error" Foreground="{StaticResource Danger}" TextWrapping="Wrap" Margin="0,0,0,10" Visibility="Collapsed"/>
+            <ProgressBar x:Name="Progress" Height="4" Foreground="{StaticResource Label}" Background="{StaticResource Line}" BorderThickness="0" Margin="0,0,0,12" Visibility="Collapsed"/>
+            <DockPanel LastChildFill="False">
+                <Button x:Name="SkipButton" Content="Skip this version" Click="Skip_Click"/>
+                <Button x:Name="MainButton" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Update now" Click="Main_Click"/>
+                <Button x:Name="LaterButton" DockPanel.Dock="Right" Content="Later" Margin="0,0,8,0" Click="Later_Click"/>
+            </DockPanel>
+        </StackPanel>
+        <Border Background="{StaticResource Panel}" CornerRadius="8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="20,6,14,18"><StackPanel x:Name="Notes"/></ScrollViewer>
+        </Border>
+    </DockPanel>
+</Window>

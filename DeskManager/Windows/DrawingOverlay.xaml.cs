@@ -7,57 +7,31 @@ namespace DeskManager.Windows;
 
 public partial class DrawingOverlay : Window
 {
-    /// DPI scale factor: physical pixels → WPF DIPs
-    public double DpiScale { get; private set; } = 1.0;
-
     public DrawingOverlay()
     {
         InitializeComponent();
-
-        // Cover entire virtual screen (all monitors)
-        Left   = SystemParameters.VirtualScreenLeft;
-        Top    = SystemParameters.VirtualScreenTop;
-        Width  = SystemParameters.VirtualScreenWidth;
-        Height = SystemParameters.VirtualScreenHeight;
-
-        Loaded += (_, _) =>
-        {
-            var helper = new WindowInteropHelper(this);
-            Win32Helper.MakeClickThrough(helper.Handle);
-
-            var src = PresentationSource.FromVisual(this);
-            DpiScale = src?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
-        };
+        SourceInitialized += (_, _) => Win32Helper.MakeClickThrough(new WindowInteropHelper(this).Handle);
     }
 
-    public void BeginDraw(System.Drawing.Point physPt)
+    public void BeginDraw()
     {
-        UpdateRect(physPt, physPt);
-        SelectRect.Visibility = Visibility.Visible;
-        if (!IsVisible) Show();
+        (Left, Top) = (SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop);
+        (Width, Height) = (SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+        SelectRect.Width = SelectRect.Height = 0;
+        Show();
     }
 
-    public void UpdateDraw(System.Drawing.Point start, System.Drawing.Point cur)
+    /// Converts physical pixels to the units WPF windows are placed in.
+    public Rect ToRect(Win32Helper.POINT a, Win32Helper.POINT b)
     {
-        UpdateRect(start, cur);
+        double scale = PresentationSource.FromVisual(this)?.CompositionTarget.TransformFromDevice.M11 ?? 1;
+        return new Rect(new Point(a.X * scale, a.Y * scale), new Point(b.X * scale, b.Y * scale));
     }
 
-    public void EndDraw()
+    public void UpdateDraw(Rect rect)
     {
-        SelectRect.Visibility = Visibility.Collapsed;
-        Hide();
-    }
-
-    private void UpdateRect(System.Drawing.Point a, System.Drawing.Point b)
-    {
-        double x = Math.Min(a.X, b.X) * DpiScale;
-        double y = Math.Min(a.Y, b.Y) * DpiScale;
-        double w = Math.Abs(b.X - a.X) * DpiScale;
-        double h = Math.Abs(b.Y - a.Y) * DpiScale;
-
-        Canvas.SetLeft(SelectRect, x);
-        Canvas.SetTop(SelectRect,  y);
-        SelectRect.Width  = w;
-        SelectRect.Height = h;
+        Canvas.SetLeft(SelectRect, rect.X - Left);
+        Canvas.SetTop(SelectRect, rect.Y - Top);
+        (SelectRect.Width, SelectRect.Height) = (rect.Width, rect.Height);
     }
 }

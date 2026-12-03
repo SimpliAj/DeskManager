@@ -1,265 +1,96 @@
 <Window x:Class="DeskManager.Windows.GridWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        WindowStyle="None"
-        AllowsTransparency="True"
-        Background="Transparent"
-        ShowInTaskbar="False"
-        ResizeMode="NoResize"
-        MinWidth="130"
-        MinHeight="38"
-        Title="DeskManager"
-        AllowDrop="True"
-        Drop="Window_Drop"
-        DragOver="Window_DragOver">
+        Title="DeskManager grid" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" ShowActivated="False" ResizeMode="NoResize"
+        FontFamily="{StaticResource UiFont}" UseLayoutRounding="True"
+        AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop">
 
-    <Window.Resources>
-        <Style x:Key="HeaderBtn" TargetType="Button">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Foreground" Value="#CCFFFFFF"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Width" Value="22"/>
-            <Setter Property="Height" Value="22"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Focusable" Value="False"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="3">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#33FFFFFF"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#55FFFFFF"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Scrollbar style - thin & subtle -->
-        <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="6"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ScrollBar">
-                        <Grid>
-                            <Track x:Name="PART_Track" IsDirectionReversed="True">
-                                <Track.Thumb>
-                                    <Thumb>
-                                        <Thumb.Template>
-                                            <ControlTemplate TargetType="Thumb">
-                                                <Border Background="#55FFFFFF" CornerRadius="3"/>
-                                            </ControlTemplate>
-                                        </Thumb.Template>
-                                    </Thumb>
-                                </Track.Thumb>
-                            </Track>
+    <Border x:Name="Frame" BorderThickness="1"
+            Background="{DynamicResource GridBackgroundBrush}" BorderBrush="{DynamicResource GridBorderBrush}">
+        <Grid>
+            <DockPanel>
+                <!-- Title bar with tabs -->
+                <Border x:Name="TitleBar" DockPanel.Dock="Top" Height="28" Background="{DynamicResource TitleBarBrush}"
+                        MouseLeftButtonDown="TitleBar_LeftDown" MouseMove="TitleBar_Move"
+                        MouseLeftButtonUp="TitleBar_LeftUp" LostMouseCapture="TitleBar_LostCapture" MouseRightButtonUp="TitleBar_RightUp" MouseWheel="TitleBar_Wheel">
+                    <DockPanel Margin="4,0,2,0">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="MenuButton" Style="{StaticResource IconButton}" Content="&#xE712;" ToolTip="Grid options" Click="Menu_Click"/>
+                            <Button x:Name="RollButton" Style="{StaticResource IconButton}" ToolTip="Roll up. Ctrl + click for all grids" Click="Roll_Click"/>
+                        </StackPanel>
+                        <Grid ClipToBounds="True">
+                            <StackPanel x:Name="TabBar" Orientation="Horizontal" VerticalAlignment="Center"/>
+                            <TextBox x:Name="TitleBox" Visibility="Collapsed" Padding="4,1" FontSize="12" VerticalAlignment="Center"
+                                     KeyDown="TitleBox_KeyDown" LostFocus="TitleBox_LostFocus"/>
                         </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </Window.Resources>
-
-    <!-- Drop shadow effect via outer border -->
-    <Border Margin="4">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="8" Opacity="0.5" ShadowDepth="2" Color="#000000"/>
-        </Border.Effect>
-
-        <Border x:Name="MainBorder"
-                CornerRadius="8"
-                Background="{DynamicResource GridBackgroundBrush}"
-                BorderBrush="{DynamicResource GridBorderBrush}"
-                BorderThickness="1">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition x:Name="TitleRow" Height="30"/>
-                    <RowDefinition x:Name="ContentRow" Height="*"/>
-                    <RowDefinition x:Name="ResizeRow" Height="8"/>
-                </Grid.RowDefinitions>
-
-                <!-- ═══ TITLE BAR ═══ -->
-                <Border x:Name="TitleBarBorder"
-                        Grid.Row="0"
-                        Background="{DynamicResource TitleBarBrush}"
-                        CornerRadius="8,8,0,0"
-                        Cursor="SizeAll"
-                        MouseLeftButtonDown="TitleBar_MouseLeftButtonDown"
-                        MouseRightButtonDown="TitleBar_MouseRightButtonDown">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="26"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="24"/>
-                        </Grid.ColumnDefinitions>
-
-                        <!-- Collapse toggle -->
-                        <Button Grid.Column="0"
-                                x:Name="CollapseBtn"
-                                Style="{StaticResource HeaderBtn}"
-                                Click="CollapseBtn_Click"
-                                Margin="3,0,0,0">
-                            <TextBlock x:Name="CollapseIcon" Text="▾" FontSize="11"/>
-                        </Button>
-
-                        <!-- Title or Tabs (Column 1) -->
-                        <Grid Grid.Column="1">
-                            <!-- Title label (when no tabs) -->
-                            <TextBlock x:Name="TitleLabel"
-                                       Foreground="{DynamicResource GridTextBrush}"
-                                       FontSize="12"
-                                       FontWeight="SemiBold"
-                                       VerticalAlignment="Center"
-                                       HorizontalAlignment="Left"
-                                       Margin="4,0"
-                                       MaxWidth="160"
-                                       Cursor="IBeam"
-                                       TextTrimming="CharacterEllipsis"/>
-
-                            <!-- Title edit (edit mode) -->
-                            <TextBox x:Name="TitleBox"
-                                     Visibility="Collapsed"
-                                     FontSize="12"
-                                     VerticalAlignment="Center"
-                                     Margin="4,2"
-                                     Background="#33000000"
-                                     Foreground="White"
-                                     CaretBrush="White"
-                                     BorderBrush="#55FFFFFF"
-                                     BorderThickness="1"
-                                     Padding="2,1"
-                                     KeyDown="TitleBox_KeyDown"
-                                     LostFocus="TitleBox_LostFocus"/>
-
-                            <!-- TAB BUTTONS (when grouped) -->
-                            <StackPanel x:Name="TabBar"
-                                        Orientation="Horizontal"
-                                        Visibility="Collapsed"
-                                        VerticalAlignment="Center"
-                                        Margin="2,0"
-                                        Background="Transparent">
-                                <!-- Tabs will be added dynamically -->
-                            </StackPanel>
-                        </Grid>
-
-                        <!-- Close / Remove button -->
-                        <Button Grid.Column="2"
-                                Style="{StaticResource HeaderBtn}"
-                                Click="CloseBtn_Click"
-                                Margin="0,0,3,0"
-                                ToolTip="Remove grid">
-                            <TextBlock Text="✕" FontSize="10"/>
-                        </Button>
-                    </Grid>
+                    </DockPanel>
                 </Border>
 
-                <!-- ═══ CONTENT AREA ═══ -->
-                <Grid x:Name="ContentArea" Grid.Row="1">
+                <DockPanel x:Name="Body">
+                    <!-- Folder navigation -->
+                    <DockPanel x:Name="FolderBar" DockPanel.Dock="Top" Margin="4,4,8,0" Visibility="Collapsed">
+                        <Button x:Name="UpButton" Style="{StaticResource IconButton}" Content="&#xE74A;" ToolTip="Up one folder" Click="Up_Click"/>
+                        <TextBox x:Name="FilterBox" DockPanel.Dock="Right" Width="96" Padding="4,1" FontSize="11.5" ToolTip="Filter by name"
+                                 Background="#20808A94" BorderBrush="#40808A94" Foreground="{DynamicResource GridTextBrush}"
+                                 CaretBrush="{DynamicResource GridTextBrush}"
+                                 PreviewMouseLeftButtonDown="FilterBox_MouseDown" TextChanged="FilterBox_TextChanged"/>
+                        <TextBlock DockPanel.Dock="Right" Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="12" Opacity="0.7" Margin="0,0,6,0"
+                                   Foreground="{DynamicResource GridTextBrush}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="FolderName" Foreground="{DynamicResource GridTextBrush}" FontSize="12" Margin="4,0,8,0"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
 
-                    <ScrollViewer VerticalScrollBarVisibility="Auto"
-                                  HorizontalScrollBarVisibility="Disabled">
-                        <WrapPanel x:Name="IconPanel"
-                                   Orientation="Horizontal"
-                                   Margin="6,4"
-                                   AllowDrop="True"
-                                   Drop="IconPanel_Drop"
-                                   DragOver="IconPanel_DragOver"/>
-                    </ScrollViewer>
+                    <Grid>
+                        <TextBlock x:Name="Hint" Foreground="{DynamicResource GridTextBrush}" Opacity="0.65" FontSize="12" Margin="12"
+                                   TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4,4,0,4">
+                            <ItemsControl x:Name="ItemList" Background="Transparent">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border x:Name="Cell" Width="{DynamicResource ItemWidth}" CornerRadius="5" Padding="3,6" Margin="1"
+                                                Background="Transparent" Opacity="{Binding Opacity}" ToolTip="{Binding Name}"
+                                                ToolTipService.InitialShowDelay="900"
+                                                MouseLeftButtonDown="Item_LeftDown" MouseMove="Item_Move" MouseRightButtonUp="Item_RightUp">
+                                            <StackPanel>
+                                                <Image Source="{Binding Icon}" Width="{DynamicResource ItemIconSize}" Height="{DynamicResource ItemIconSize}"
+                                                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                <TextBlock Text="{Binding Name}" Foreground="{DynamicResource GridTextBrush}" FontSize="11.5" Margin="0,4,0,0"
+                                                           Visibility="{DynamicResource NameVisibility}"
+                                                           TextAlignment="Center" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="31"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <DataTemplate.Triggers>
+                                            <Trigger SourceName="Cell" Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Cell" Property="Background" Value="#30808A94"/>
+                                            </Trigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
+                </DockPanel>
+            </DockPanel>
 
-                    <!-- Empty state hint -->
-                    <TextBlock x:Name="EmptyHint"
-                               Text="Drop files here"
-                               Foreground="#44FFFFFF"
-                               FontSize="11"
-                               HorizontalAlignment="Center"
-                               VerticalAlignment="Center"
-                               IsHitTestVisible="False"/>
-
-                    <!-- Right resize edge -->
-                    <Thumb Width="5"
-                           HorizontalAlignment="Right"
-                           Background="Transparent"
-                           Cursor="SizeWE"
-                           DragDelta="RightThumb_DragDelta">
-                        <Thumb.Template>
-                            <ControlTemplate TargetType="Thumb">
-                                <Border Background="Transparent"/>
-                            </ControlTemplate>
-                        </Thumb.Template>
-                    </Thumb>
-                </Grid>
-
-                <!-- ═══ DELETE CONFIRMATION OVERLAY ═══ -->
-                <Grid x:Name="DeleteConfirmOverlay"
-                      Grid.Row="0" Grid.RowSpan="3"
-                      Visibility="Collapsed"
-                      Background="#EE0F1020">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="8">
-                        <TextBlock Text="Grid entfernen?"
-                                   Foreground="White"
-                                   FontSize="12"
-                                   FontWeight="SemiBold"
-                                   HorizontalAlignment="Center"
-                                   Margin="0,0,0,10"/>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                            <Button Content="Ja"
-                                    Width="56" Height="26"
-                                    Margin="0,0,8,0"
-                                    Foreground="White"
-                                    Background="#CC993333"
-                                    BorderThickness="0"
-                                    Cursor="Hand"
-                                    Click="DeleteConfirmYes_Click"/>
-                            <Button Content="Nein"
-                                    Width="56" Height="26"
-                                    Foreground="White"
-                                    Background="#CC444466"
-                                    BorderThickness="0"
-                                    Cursor="Hand"
-                                    Click="DeleteConfirmNo_Click"/>
-                        </StackPanel>
-                    </StackPanel>
-                </Grid>
-
-                <!-- ═══ RESIZE STRIP ═══ -->
-                <Grid x:Name="ResizeStrip" Grid.Row="2">
-                    <!-- Bottom edge -->
-                    <Thumb Background="Transparent"
-                           Cursor="SizeNS"
-                           DragDelta="BottomThumb_DragDelta">
-                        <Thumb.Template>
-                            <ControlTemplate TargetType="Thumb">
-                                <Border Background="Transparent"/>
-                            </ControlTemplate>
-                        </Thumb.Template>
-                    </Thumb>
-
-                    <!-- Corner grip -->
-                    <Thumb Width="16"
-                           Height="8"
-                           HorizontalAlignment="Right"
-                           VerticalAlignment="Bottom"
-                           Cursor="SizeNWSE"
-                           DragDelta="CornerThumb_DragDelta">
-                        <Thumb.Template>
-                            <ControlTemplate TargetType="Thumb">
-                                <Canvas Width="16" Height="8">
-                                    <Path Data="M 0,8 L 16,0 L 16,8 Z" Fill="#55FFFFFF"/>
-                                </Canvas>
-                            </ControlTemplate>
-                        </Thumb.Template>
-                    </Thumb>
-                </Grid>
-
+            <!-- Resize edges -->
+            <Grid x:Name="ResizeEdges">
+                <Grid.Resources>
+                    <Style TargetType="Thumb">
+                        <Setter Property="Template">
+                            <Setter.Value><ControlTemplate TargetType="Thumb"><Border Background="Transparent"/></ControlTemplate></Setter.Value>
+                        </Setter>
+                    </Style>
+                </Grid.Resources>
+                <Thumb x:Name="SizeLeft"   Width="5"  HorizontalAlignment="Left"   Cursor="SizeWE" Tag="L" DragDelta="Resize" DragCompleted="ResizeDone"/>
+                <Thumb x:Name="SizeRight"  Width="5"  HorizontalAlignment="Right"  Cursor="SizeWE" Tag="R" DragDelta="Resize" DragCompleted="ResizeDone"/>
+                <Thumb x:Name="SizeTop"    Height="4" VerticalAlignment="Top"      Cursor="SizeNS" Tag="T" DragDelta="Resize" DragCompleted="ResizeDone"/>
+                <Thumb x:Name="SizeBottom" Height="5" VerticalAlignment="Bottom"   Cursor="SizeNS" Tag="B" DragDelta="Resize" DragCompleted="ResizeDone"/>
+                <Thumb x:Name="SizeCorner" Width="12" Height="12" HorizontalAlignment="Right" VerticalAlignment="Bottom" Cursor="SizeNWSE" Tag="RB" DragDelta="Resize" DragCompleted="ResizeDone"/>
             </Grid>
-        </Border>
+        </Grid>
     </Border>
 </Window>
