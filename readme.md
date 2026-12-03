@@ -1,12 +1,10 @@
 # <img src="https://i.imgur.com/gVBGlQz.png" width="50" alt="DeskManager"> DeskManager
 
-> **A lightweight Windows desktop utility for organizing and managing desktop icons into customizable visual containers (Grids).**
+**Your Windows desktop, sorted.** DeskManager puts your icons into tidy grids that live right on the desktop, behind your windows.
 
----
+[**Download for Windows**](https://github.com/SimpliAj/DeskManager/releases/latest/download/DeskManager-Setup.exe) · [Try it on the website](https://deskmanager.simpliaj.xyz/) · [What's new](https://github.com/SimpliAj/DeskManager/releases)
 
-## 📋 Overview
-
-DeskManager sorts your desktop icons into grids: movable, resizable containers that sit on the desktop behind your windows.
+<img src="docs/images/desktop.webp" alt="A Windows 11 desktop with games, work apps, projects and pictures each in their own grid">
 
 ## ✨ Features
 
@@ -23,6 +21,10 @@ DeskManager sorts your desktop icons into grids: movable, resizable containers t
 - **Updates:** tells you about new versions, shows what changed and installs them
 
 You can see and change all shortcuts under Settings > Shortcuts.
+
+| Sorts the mess for you | Folds away at the screen edge | Finds anything |
+|---|---|---|
+| <img src="docs/images/organize.webp" alt="The Organize page with a button that sorts all desktop files"> | <img src="docs/images/docking.webp" alt="A grid opened from the left edge of the screen"> | <img src="docs/images/search.webp" alt="The search window listing apps and files from all grids"> |
 
 ## 🗂️ Where your files are
 
