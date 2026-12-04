@@ -19,7 +19,8 @@ CloseApplications=force
 RestartApplications=no
 
 [Tasks]
-Name: "autostart"; Description: "Start DeskManager with Windows"
+; Only the first time. After that the switch in the settings decides, and an update must not change it.
+Name: "autostart"; Description: "Start DeskManager with Windows"; Check: FirstInstall
 
 [InstallDelete]
 Type: files; Name: "{group}\Einstellungen.lnk"
@@ -45,6 +46,11 @@ Filename: "{app}\DeskManager.exe"; Flags: nowait runasoriginaluser; Check: Wizar
 Filename: "{app}\DeskManager.exe"; Parameters: "--quit"; Flags: waituntilterminated; RunOnceId: "ReturnFiles"
 
 [Code]
+function FirstInstall: Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{app}\DeskManager.exe'));
+end;
+
 // The running app puts all files back on the desktop before it is replaced. Versions before 1.1 don't know --quit.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var

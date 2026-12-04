@@ -33,6 +33,22 @@ public class GameTests : TempDirTest
     }
 
     [Fact]
+    public void Own_shortcuts_replace_the_made_ones_and_are_never_removed()
+    {
+        var games = new GridData { HiddenGames = [], Items = [new() { Name = "A", Path = @"C:\x\A.url", OriginalPath = @"C:\desk\A.url" }] };
+        var space = new SpaceData { Grids = [games] };
+        GameFinder.Update(space, Found(Steam(1, "A"), Steam(2, "B")), Link);
+        Assert.Equal(["steam:1", "steam:2"], games.Items.Select(i => i.Game));
+
+        Assert.True(GameFinder.Replace(games, @"C:\desk\b.url", @"C:\x\b.url"));
+        Assert.False(GameFinder.Replace(games, @"C:\desk\other.url", null));
+        Assert.Equal(@"C:\x\b.url", games.Items[1].Path);
+
+        GameFinder.Update(space, Found(), Link);
+        Assert.Equal(2, games.Items.Count);
+    }
+
+    [Fact]
     public void Reads_steam_libraries()
     {
         var apps = Dir("steamapps");

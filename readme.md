@@ -4,15 +4,15 @@
 
 [**Download for Windows**](https://github.com/SimpliAj/DeskManager/releases/latest/download/DeskManager-Setup.exe) · [Try it on the website](https://deskmanager.simpliaj.xyz/) · [What's new](https://github.com/SimpliAj/DeskManager/releases)
 
-<img src="docs/images/desktop.webp" alt="A Windows 11 desktop with games, work apps, projects and pictures each in their own grid">
+<img src="docs/images/desktop.webp" alt="A Windows 11 desktop with work apps, games, documents and pictures each in their own grid">
 
 ## ✨ Features
 
 - **Grids:** hold Ctrl and drag on the desktop to draw one, then drop files in
 - **Organize now:** sorts everything on your desktop into grids by type, with undo. Auto mode keeps sorting new files
-- **Installed games:** a grid with your games from Steam, Epic, Xbox and other launchers. It updates itself and can sort by play time
+- **Installed games:** a grid with your games from Steam, Epic, Xbox and other launchers. It's there from the start, updates itself and can sort by play time
 - **Recent files and Screenshots:** grids that always show the newest ones
-- **Docking:** drag a grid to any screen edge and it folds into a slim bar that opens when you point at it
+- **Docking:** drag a grid to any screen edge and it folds into a slim bar that opens when you point at it. Click its arrow to keep it open, double-click for all grids
 - **Tabs:** drop one grid's title bar on another to combine them, drag the tabs into any order and give them a color or an icon
 - **Search:** Ctrl + Alt + F finds anything in your grids
 - **Peek:** Ctrl + Alt + Space brings all grids in front of your windows
@@ -22,9 +22,9 @@
 - **Sorting:** by name, most used, least used, recently used, newest or type
 - **Icons:** change the icon of anything in a grid
 - **Recycle Bin:** hide or show it with a shortcut
-- **Looks:** themes, light or dark to match Windows, your own colors, icon tint, icons without names
+- **Looks:** themes, light or dark to match Windows, your own colors saved as a theme, icon tint, icons without names
 - **Spaces and saved layouts:** separate sets of grids, and arrangements you can return to
-- **Updates:** tells you about new versions, shows what changed and installs them
+- **Updates:** tells you about new versions, shows what changed and installs them. Your settings stay as they are
 
 You can see and change all shortcuts under Settings > Shortcuts.
 

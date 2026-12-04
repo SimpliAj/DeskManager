@@ -57,21 +57,64 @@ public partial class SettingsWindow : Window
         manager.PrivacyChanged += ShowPrivacy;
         manager.RecycleBinChanged += ShowRecycleBin;
         Closed += (_, _) => { manager.SpacesChanged -= ShowSpaces; manager.PrivacyChanged -= ShowPrivacy; manager.RecycleBinChanged -= ShowRecycleBin; };
-        NavAppearance.IsChecked = true;
+        NavGrids.IsChecked = true;
     }
+
+    private (RadioButton Nav, StackPanel Page)[] Pages =>
+    [
+        (NavGrids, PageGrids), (NavAppearance, PageAppearance), (NavOrganize, PageOrganize), (NavSpaces, PageSpaces),
+        (NavPrivacy, PagePrivacy), (NavShortcuts, PageShortcuts), (NavGeneral, PageGeneral)
+    ];
 
     private void Nav_Checked(object sender, RoutedEventArgs e)
     {
-        PageAppearance.Visibility = Show(NavAppearance);
-        PageOrganize.Visibility = Show(NavOrganize);
-        PageSpaces.Visibility = Show(NavSpaces);
-        PagePrivacy.Visibility = Show(NavPrivacy);
-        PageShortcuts.Visibility = Show(NavShortcuts);
-        PageGeneral.Visibility = Show(NavGeneral);
-        Scroller.ScrollToTop();
-        if (NavOrganize.IsChecked == true) ShowOrganize();
+        ShowPage();
+        ShowOrganize();
+    }
 
-        static Visibility Show(RadioButton nav) => nav.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    private void Nav_Click(object sender, RoutedEventArgs e) => Search.Text = "";
+
+    private void ShowPage()
+    {
+        bool searching = Search.Text.Trim() != "";
+        PageSearch.Visibility = searching ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var (nav, page) in Pages)
+            page.Visibility = !searching && nav.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        Scroller.ScrollToTop();
+    }
+
+    // ─── Search ─────────────────────────────────────────────────────────────
+
+    private void Search_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        SearchHint.Visibility = Search.Text == "" ? Visibility.Visible : Visibility.Collapsed;
+        SearchRows.Children.Clear();
+        var words = Search.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var (nav, page) in Pages)
+            foreach (var row in Rows(page))
+            {
+                var name = (string)row.Header;
+                if (!words.All(w => $"{name} {row.Tag} {nav.Content}".Contains(w, StringComparison.OrdinalIgnoreCase))) continue;
+                SearchRows.Children.Add(new HeaderedContentControl { Header = name, Tag = nav.Content, Content = MakeButton("Show", () => Find(nav, page, name)) });
+            }
+        SearchTitle.Text = SearchRows.Children.Count == 0 ? "No matching settings" : "Search results";
+        ShowPage();
+    }
+
+    private static IEnumerable<HeaderedContentControl> Rows(DependencyObject parent) =>
+        LogicalTreeHelper.GetChildren(parent).OfType<UIElement>().Where(c => c.Visibility == Visibility.Visible)
+            .SelectMany(c => c is HeaderedContentControl row ? [row] : Rows(c));
+
+    private async void Find(RadioButton nav, StackPanel page, string name)
+    {
+        Search.Text = "";
+        nav.IsChecked = true;
+        UpdateLayout();
+        if (Rows(page).FirstOrDefault(r => name.Equals(r.Header)) is not { } row) return;
+        row.BringIntoView();
+        row.Background = (Brush)FindResource("Raised");
+        await Task.Delay(1200);
+        row.ClearValue(BackgroundProperty);
     }
 
     // ─── Appearance ─────────────────────────────────────────────────────────
@@ -125,13 +168,38 @@ public partial class SettingsWindow : Window
             };
             Presets.Children.Add(button);
         }
+        foreach (var (name, saved) in _manager.Config.Themes)
+        {
+            var button = new Button
+            {
+                Content = name, Margin = new(0, 0, 8, 8), MinWidth = 88, ToolTip = "Your theme. Right-click to delete it",
+                Background = ThemeService.Brush(ThemeService.WithAlpha(saved.TitleBarColor, 255)), Foreground = ThemeService.Brush(saved.TextColor)
+            };
+            button.Click += (_, _) => { _manager.Config.Theme = saved with { }; Apply(); };
+            button.MouseRightButtonUp += (_, _) =>
+            {
+                var menu = new ContextMenu();
+                menu.Add($"Delete \"{name}\"", () => { _manager.Config.Themes.Remove(name); Apply(); }, "\uE74D");
+                menu.Open();
+            };
+            Presets.Children.Add(button);
+        }
 
         ColorRows.Children.Clear();
-        ColorsTitle.Visibility = ColorRows.Visibility = Theme.MatchWindows ? Visibility.Collapsed : Visibility.Visible;
+        ColorsGroup.Visibility = Theme.MatchWindows ? Visibility.Collapsed : Visibility.Visible;
         AddColorRow("Background", () => Theme.GridBackground, c => Theme.GridBackground = c);
         AddColorRow("Title bar", () => Theme.TitleBarColor, c => Theme.TitleBarColor = c);
         AddColorRow("Border", () => Theme.BorderColor, c => Theme.BorderColor = c);
         AddColorRow("Text", () => Theme.TextColor, c => Theme.TextColor = c);
+        var save = MakeButton("Save as theme…", () =>
+        {
+            var name = AppDialog.Ask("Save as theme", "Keeps your colors, icon size, corners and tint. The name of one of your themes replaces it.", "", "Save theme");
+            if (string.IsNullOrEmpty(name)) return;
+            _manager.Config.Themes[name] = Theme with { };
+            Apply();
+        });
+        if (!_manager.Config.Themes.ContainsValue(Theme)) save.Style = (Style)FindResource("PrimaryButton");
+        ColorRows.Children.Add(new HeaderedContentControl { Header = "Make this your own theme", Tag = "Keeps colors, icon size, corners and tint.", Content = save });
         ShowPreview();
         _loading = false;
     }

@@ -31,14 +31,19 @@ public class ItemStorage(string storageDir, params string[] desktopDirs)
         return true;
     }
 
-    public void HideAll(AppConfig config)
+    /// Returns false if a file has to stay on the desktop for now, e.g. because a sync program is using it.
+    public bool HideAll(AppConfig config)
     {
+        bool all = true;
         foreach (var item in config.Spaces.SelectMany(s => s.Grids).SelectMany(g => g.Items))
         {
             if (item.OriginalPath == null || (IsStored(item.Path) && Exists(item.Path))) continue;
-            if (Exists(item.OriginalPath))
-                item.Path = Store(item.OriginalPath) ?? item.OriginalPath;
+            if (!Exists(item.OriginalPath)) continue;
+            var stored = Store(item.OriginalPath);
+            item.Path = stored ?? item.OriginalPath;
+            all &= stored != null;
         }
+        return all;
     }
 
     public void RestoreAll(IEnumerable<GridData> grids)

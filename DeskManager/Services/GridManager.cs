@@ -91,7 +91,7 @@ public class GridManager
         if (orphans.Count > 0)
             ActiveSpace.Grids.Add(new GridData { Title = "Recovered", X = 240, Y = 160, Width = 360, Height = 240, Items = orphans });
 
-        _storage.HideAll(Config);
+        HideFiles();
         Save();
 
         _bottomMarker = new HwndSource(new HwndSourceParameters("DeskManagerMarker", 0, 0) { WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x80 });
@@ -122,6 +122,13 @@ public class GridManager
             _actions.ElementAt((int)msg.wParam - 1).Value.Run();
             handled = true;
         };
+    }
+
+    private async void HideFiles()
+    {
+        int tries = 0;
+        while (!_closed && !_storage.HideAll(Config) && tries++ < 15) await Task.Delay(2000);
+        if (tries > 0 && !_closed) SyncWindows();
     }
 
     /// Puts every file back on the desktop. Safe to call more than once.
@@ -277,6 +284,7 @@ public class GridManager
     /// A click next to the grids ends peeking.
     public void OnMouseDown(Win32Helper.POINT point)
     {
+        foreach (var window in _windows) window.EndRenameOutside(point);
         if (!_peeking) return;
         Win32Helper.GetWindowThreadProcessId(Win32Helper.WindowFromPoint(point), out int pid);
         if (pid == Environment.ProcessId) return;
@@ -348,9 +356,10 @@ public class GridManager
         if (!IconsVisible) Notify("Desktop icons are hidden. Ctrl + right double-click the desktop to bring them back.");
     }
 
-    public void ToggleRollUp()
+    public void ToggleRollUp() => RollAll(_windows.Any(w => w.StaysOpen));
+
+    public void RollAll(bool rollUp)
     {
-        bool rollUp = _windows.Any(w => !w.Root.Collapsed);
         foreach (var window in _windows) window.SetCollapsed(rollUp, pinned: !rollUp);
     }
 
@@ -435,11 +444,14 @@ public class GridManager
         thread.Start();
     }
 
-    private static void AddItem(GridData grid, string path, string? stored, int index) =>
+    private static void AddItem(GridData grid, string path, string? stored, int index)
+    {
+        if (GameFinder.Replace(grid, path, stored)) return;
         grid.Items.Insert(Math.Min(index, grid.Items.Count), new IconItemData
         {
             Name = DisplayName(path), Path = stored ?? path, OriginalPath = stored == null ? null : path
         });
+    }
 
     public void Open(IconItemData item)
     {
@@ -559,7 +571,7 @@ public class GridManager
     {
         var id = Config.Categories.GetValueOrDefault(category, "");
         return Config.Spaces.SelectMany(s => s.Grids).FirstOrDefault(g => g.Id == id)
-               ?? (id == "-" ? null : ActiveSpace.Grids.FirstOrDefault(g => g.FolderPath == null && g.Title.Equals(category, StringComparison.OrdinalIgnoreCase)));
+               ?? (id == "-" ? null : (category == "Games" ? GamesGrid : null) ?? ActiveSpace.Grids.FirstOrDefault(g => g.FolderPath == null && g.Title.Equals(category, StringComparison.OrdinalIgnoreCase)));
     }
 
     private GridData? GridFor(string category)
@@ -618,7 +630,7 @@ public class GridManager
         Config.Spaces = spaces;
         foreach (var space in spaces) GridTabs.Repair(space);
         if (spaces.All(s => s.Id != Config.ActiveSpaceId)) Config.ActiveSpaceId = spaces[0].Id;
-        _storage.HideAll(Config);
+        HideFiles();
         SwitchSpace(Config.ActiveSpaceId);
         Save();
         return true;

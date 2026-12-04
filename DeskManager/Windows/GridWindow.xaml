@@ -67,7 +67,7 @@
                     <DockPanel Margin="4,0,2,0">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                             <Button x:Name="MenuButton" Style="{StaticResource IconButton}" Content="&#xE712;" ToolTip="Grid options" Click="Menu_Click"/>
-                            <Button x:Name="RollButton" Style="{StaticResource IconButton}" ToolTip="Roll up. Ctrl + click for all grids" Click="Roll_Click"/>
+                            <Button x:Name="RollButton" Style="{StaticResource IconButton}" ToolTip="Roll up or open. Double-click for all grids" Click="Roll_Click"/>
                         </StackPanel>
                         <Grid ClipToBounds="True">
                             <StackPanel x:Name="TabBar" Orientation="Horizontal" VerticalAlignment="Center"/>
@@ -84,7 +84,7 @@
                         <TextBox x:Name="FilterBox" DockPanel.Dock="Right" Width="96" Padding="4,1" FontSize="11.5" ToolTip="Search this folder and its subfolders"
                                  Background="#20808A94" BorderBrush="#40808A94" Foreground="{DynamicResource GridTextBrush}"
                                  CaretBrush="{DynamicResource GridTextBrush}"
-                                 PreviewMouseLeftButtonDown="FilterBox_MouseDown" TextChanged="FilterBox_TextChanged"/>
+                                 PreviewMouseLeftButtonDown="FilterBox_MouseDown" TextChanged="FilterBox_TextChanged" LostKeyboardFocus="FilterBox_LostFocus"/>
                         <TextBlock DockPanel.Dock="Right" Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="12" Opacity="0.7" Margin="0,0,6,0"
                                    Foreground="{DynamicResource GridTextBrush}" VerticalAlignment="Center"/>
                         <TextBlock x:Name="FolderName" Foreground="{DynamicResource GridTextBrush}" FontSize="12" Margin="4,0,8,0"

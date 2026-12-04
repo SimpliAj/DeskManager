@@ -96,6 +96,18 @@ public class ItemStorageTests : TempDirTest
     }
 
     [Fact]
+    public void A_locked_file_is_picked_up_on_the_next_try()
+    {
+        var item = Add(Write(Desktop, "a.lnk"));
+        var config = Config(item);
+        Storage.RestoreAll(config.Spaces[0].Grids);
+        using (File.Open(item.Path, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.False(Storage.HideAll(config));
+        Assert.True(Storage.HideAll(config));
+        Assert.Equal(Stored, Path.GetDirectoryName(item.Path));
+    }
+
+    [Fact]
     public void Startup_after_a_crash_leaves_a_new_desktop_file_alone()
     {
         var original = Write(Desktop, "a.txt", "old");
@@ -146,13 +158,13 @@ public class ConfigManagerTests : TempDirTest
     }
 
     [Fact]
-    public void Untouched_old_default_colors_move_to_the_new_look()
+    public void An_update_keeps_the_colors_of_an_older_version()
     {
         Write(Root, "config.json", """
             {"Spaces":[{"Id":"1","Name":"A","Grids":[]}],"Theme":{"GridBackground":"#D01A1A2E",
             "TitleBarColor":"#BB0F3460","BorderColor":"#7037474E","TextColor":"#EEE0E0E0"}}
             """);
-        Assert.Equal(new ThemeConfig().GridBackground, new ConfigManager(Root).Load().Theme.GridBackground);
+        Assert.Equal("#D01A1A2E", new ConfigManager(Root).Load().Theme.GridBackground);
     }
 
     [Fact]

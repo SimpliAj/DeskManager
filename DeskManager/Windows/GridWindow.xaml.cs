@@ -56,6 +56,8 @@ public partial class GridWindow : Window
     private bool _moving;
     private Point? _titlePressedAt;
     private bool _tabPressed;
+    private bool _searching;
+    private bool _fitted;
     private Point _pressedAt;
     private GridItem? _pressedItem;
 
@@ -256,6 +258,7 @@ public partial class GridWindow : Window
         var area = WorkArea();
         Place(edge switch { GridEdge.Left => area.Left, GridEdge.Right => area.Right - width, _ => Left },
               edge switch { GridEdge.Top => area.Top, GridEdge.Bottom => area.Bottom - height, _ => Top }, width, height);
+        if (open && !_fitted) Dispatcher.BeginInvoke(FitOnce, DispatcherPriority.ContextIdle);
     }
 
     /// Moves and resizes in one step, so grids on the right and bottom edge don't jump.
@@ -319,8 +322,22 @@ public partial class GridWindow : Window
         return rows.Count == 0 ? height : frame + GridContent.FitRows(rows, height - frame, MinWindowHeight - frame);
     }
 
+    /// Adjusts the grid to whole rows and columns when it's first seen, e.g. after the icon size was changed.
+    private void FitOnce()
+    {
+        if (_fitted || Root.FreeSize || Root.Collapsed || _active != Root || _items.Count == 0 || _moving || Mouse.Captured != null || !Scroller.IsVisible) return;
+        _fitted = true;
+        Root.Width = FitColumns(ActualWidth) - ExtraWidth;
+        ApplyShape();
+        UpdateLayout(); // the rows depend on the number of columns
+        Root.Height = FitRows(ActualHeight) - ExtraHeight;
+        ApplyShape();
+        SaveGeometry();
+    }
+
     private void ResizeDone(object sender, DragCompletedEventArgs e)
     {
+        Root.FreeSize = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
         (Root.Width, Root.Height) = (ActualWidth - ExtraWidth, ActualHeight - ExtraHeight);
         SaveGeometry();
     }
@@ -499,10 +516,20 @@ public partial class GridWindow : Window
 
     private void Menu_Click(object sender, RoutedEventArgs e) => OpenGridMenu();
 
+    /// False for a grid at a screen edge that is only open because the cursor is over it.
+    public bool StaysOpen => !Root.Collapsed && (_pinned || Docked == GridEdge.None);
+
+    private long _rollClick;
+    private bool _rollAllUp;
+
     private void Roll_Click(object sender, RoutedEventArgs e)
     {
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) _manager.ToggleRollUp();
-        else SetCollapsed(!Root.Collapsed, pinned: Root.Collapsed);
+        bool second = Environment.TickCount64 - _rollClick < System.Windows.Forms.SystemInformation.DoubleClickTime;
+        _rollClick = second ? 0 : Environment.TickCount64;
+        if (!second) _rollAllUp = StaysOpen;
+
+        if (second || Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) _manager.RollAll(_rollAllUp);
+        else SetCollapsed(_rollAllUp, pinned: !_rollAllUp);
     }
 
     public void BeginRename()
@@ -523,6 +550,13 @@ public partial class GridWindow : Window
         if (save && TitleBox.Text.Trim() is { Length: > 0 } title) _active.Title = title;
         ShowTabs();
         _manager.SaveSoon();
+    }
+
+    /// A click on the desktop or in another app doesn't take the focus away from the text box.
+    public void EndRenameOutside(Win32Helper.POINT point)
+    {
+        if (TitleBox.IsVisible && !new Rect(TitleBar.PointToScreen(new()), TitleBar.PointToScreen(new(TitleBar.ActualWidth, TitleBar.ActualHeight))).Contains(new Point(point.X, point.Y)))
+            EndRename(true);
     }
 
     private void TitleBox_KeyDown(object sender, KeyEventArgs e)
@@ -602,6 +636,7 @@ public partial class GridWindow : Window
         }
         else
         {
+            menu.Add("Search…", SearchFolder, "");
             if (grid.FolderPath != GridContent.Recent)
             {
                 var sort = menu.Add("Sort by", glyph: "\uE8CB");
@@ -679,7 +714,8 @@ public partial class GridWindow : Window
         Resources["ItemWidth"] = _manager.Config.Theme.IconSize + (_active.HideNames ? 12.0 : 38.0);
         UpdateMask();
         Hint.Text = "";
-        FolderBar.Visibility = _folder == null ? Visibility.Collapsed : Visibility.Visible;
+        // Only when needed, so the rows are in the same place in all tabs.
+        FolderBar.Visibility = _folder != null && (_searching || _folder != _active.FolderPath || FilterBox.Text != "") ? Visibility.Visible : Visibility.Collapsed;
 
         if (_folder == null)
         {
@@ -720,7 +756,7 @@ public partial class GridWindow : Window
         var theme = _manager.Config.Theme;
         foreach (var item in _items)
             IconHelper.Load(item.Data.IconSource, (int)(theme.IconSize / Scale), _active.IconTint ?? theme.IconTint, theme.TintStrength,
-                _iconLoad.Token, icon => item.Icon = icon);
+                _iconLoad.Token, icon => item.Icon = icon, square: item.Data.Icon == null);
     }
 
     // ─── Privacy ────────────────────────────────────────────────────────────
@@ -779,6 +815,21 @@ public partial class GridWindow : Window
     private void Up_Click(object sender, RoutedEventArgs e) => Navigate(Path.GetDirectoryName(_folder)!);
 
     private void FilterBox_MouseDown(object sender, MouseButtonEventArgs e) { Win32Helper.Focus(Hwnd); FilterBox.Focus(); }
+
+    private void SearchFolder()
+    {
+        _searching = true;
+        ShowItems();
+        Win32Helper.Focus(Hwnd);
+        FilterBox.Focus();
+    }
+
+    private void FilterBox_LostFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (!_searching || FilterBox.Text != "") return;
+        _searching = false;
+        ShowItems();
+    }
 
     private void FilterBox_TextChanged(object sender, TextChangedEventArgs e) 
     {

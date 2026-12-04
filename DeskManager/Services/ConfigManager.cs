@@ -24,9 +24,6 @@ public class ConfigManager(string dir)
         if (config.Spaces.Count == 0) config.Spaces.Add(new SpaceData { Name = "Default" });
         if (config.Spaces.All(s => s.Id != config.ActiveSpaceId)) config.ActiveSpaceId = config.Spaces[0].Id;
 
-        if (config.Theme is { GridBackground: "#D01A1A2E", TitleBarColor: "#BB0F3460",
-                              BorderColor: "#7037474E", TextColor: "#EEE0E0E0" })
-            config.Theme = new ThemeConfig();
         return config;
     }
 
@@ -41,16 +38,20 @@ public class ConfigManager(string dir)
 
     private static AppConfig? Read(string path)
     {
-        try { return JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path)); }
-        catch (Exception e) when (e is IOException or JsonException) { return null; }
+        for (int tries = 0; ; tries++)
+        {
+            try { return JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path)); }
+            catch (IOException) when (File.Exists(path) && tries < 20) { Thread.Sleep(100); } // another program is using it
+            catch (Exception e) when (e is IOException or JsonException) { return null; }
+        }
     }
 
     private static AppConfig CreateDefault() => new()
     {
         Spaces = [new SpaceData { Name = "Default", Grids =
         [
-            new GridData { Title = "Work",  X = 50,  Y = 50 },
-            new GridData { Title = "Games", X = 300, Y = 50 },
+            new GridData { Title = "Work",  X = 40,  Y = 40, Width = 340, Height = 220 },
+            new GridData { Title = "Games", X = 416, Y = 40, Width = 340, Height = 220, Sort = SortMode.Name, HiddenGames = [] },
         ] }]
     };
 }

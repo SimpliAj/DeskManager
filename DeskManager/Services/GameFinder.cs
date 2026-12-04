@@ -49,17 +49,29 @@ public static class GameFinder
         bool changed = false;
         var installed = found.Values.SelectMany(g => g).ToDictionary(g => g.Id);
         foreach (var grid in space.Grids)
-            changed |= grid.Items.RemoveAll(i => i.Game != null && found.ContainsKey(i.Game.Split(':')[0]) && !installed.ContainsKey(i.Game)) > 0;
+            changed |= grid.Items.RemoveAll(i => i.Game != null && i.OriginalPath == null && found.ContainsKey(i.Game.Split(':')[0]) && !installed.ContainsKey(i.Game)) > 0;
 
         var known = space.Grids.SelectMany(g => g.Items).Select(i => i.Game).Concat(target.HiddenGames!).ToHashSet();
         foreach (var game in installed.Values.Where(g => g.Ready && !known.Contains(g.Id)).OrderBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase))
         {
             if (makeShortcut(game) is not { } path) continue;
-            target.Items.Add(new IconItemData { Name = game.Name, Path = path, Game = game.Id });
             changed = true;
+            if (target.Items.FirstOrDefault(i => i.Game == null && SameName(i.Path, path)) is { } own) own.Game = game.Id;
+            else target.Items.Add(new IconItemData { Name = game.Name, Path = path, Game = game.Id });
         }
         return changed;
     }
+
+    /// Someone's own shortcut to a game takes the place of the one DeskManager made.
+    public static bool Replace(GridData grid, string path, string? stored)
+    {
+        if (grid.Items.FirstOrDefault(i => i.Game != null && i.OriginalPath == null && SameName(i.Path, path)) is not { } item) return false;
+        (item.Path, item.OriginalPath) = (stored ?? path, stored == null ? null : path);
+        return true;
+    }
+
+    private static bool SameName(string a, string b) =>
+        Path.GetFileNameWithoutExtension(a).Equals(Path.GetFileNameWithoutExtension(b), StringComparison.OrdinalIgnoreCase);
 
     /// Runs once a minute. Returns true if a game was played.
     public static bool UpdatePlayTime(SpaceData space, Dictionary<string, List<Game>> found, ICollection<string> running)

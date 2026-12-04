@@ -21,7 +21,7 @@ public static class IconHelper
         thread.Start();
     }
 
-    public static void Load(string path, int pixels, string tint, int strength, CancellationToken cancel, Action<ImageSource> done)
+    public static void Load(string path, int pixels, string tint, int strength, CancellationToken cancel, Action<ImageSource> done, bool square = false)
     {
         var dispatcher = Application.Current.Dispatcher;
         Queue.Add(() =>
@@ -29,6 +29,7 @@ public static class IconHelper
             if (cancel.IsCancellationRequested) return;
             var image = GetImage(path, pixels);
             if (image == null) return;
+            if (square) image = CutSquare(path, image, pixels);
             if (tint != "") image = Tint(image, ThemeService.Parse(tint), strength);
             image.Freeze();
             dispatcher.BeginInvoke(() => done(image));
@@ -55,6 +56,17 @@ public static class IconHelper
         {
             if (hbitmap != IntPtr.Zero) DeleteObject(hbitmap);
         }
+    }
+
+    /// Previews of pictures get the same shape as icons.
+    private static BitmapSource CutSquare(string path, BitmapSource image, int pixels)
+    {
+        int shorter = Math.Min(image.PixelWidth, image.PixelHeight), longer = Math.Max(image.PixelWidth, image.PixelHeight);
+        if (longer - shorter < 2) return image;
+
+        image = GetImage(path, pixels * Math.Min(4, (int)Math.Ceiling((double)longer / shorter))) ?? image;
+        int side = Math.Min(image.PixelWidth, image.PixelHeight);
+        return new CroppedBitmap(image, new Int32Rect((image.PixelWidth - side) / 2, (image.PixelHeight - side) / 2, side, side));
     }
 
     private static BitmapSource DrawSymbol(string glyph, int pixels)

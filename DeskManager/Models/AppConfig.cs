@@ -5,6 +5,8 @@ public class AppConfig
     public List<SpaceData> Spaces { get; set; } = [];
     public string ActiveSpaceId { get; set; } = "";
     public ThemeConfig Theme { get; set; } = new();
+    /// Looks the person saved, by name.
+    public Dictionary<string, ThemeConfig> Themes { get; set; } = [];
     public bool NotificationsEnabled { get; set; } = true;
     public bool LockGrids { get; set; }
 
@@ -47,7 +49,7 @@ public class SpaceData
     public List<GridData> Grids { get; set; } = [];
 }
 
-public class ThemeConfig
+public record ThemeConfig
 {
     public string GridBackground { get; set; } = "#D9262B31";
     public string TitleBarColor  { get; set; } = "#F0313840";
@@ -76,6 +78,8 @@ public class GridData
     public double Y { get; set; } = 100;
     public double Width { get; set; } = 220;
     public double Height { get; set; } = 200;
+    /// The size was set with Ctrl, so it isn't adjusted to whole rows.
+    public bool FreeSize { get; set; }
     public bool Collapsed { get; set; }
     public string? FolderPath { get; set; }
     public List<IconItemData> Items { get; set; } = [];
