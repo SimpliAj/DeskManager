@@ -105,7 +105,10 @@ public class GridData
 
     public SortMode Sort { get; set; }
     public bool HideNames { get; set; }
+    /// Null: only when the grid has no background.
+    public bool? TextShadow { get; set; }
     public bool ListView { get; set; }
+    public bool ShowSearch { get; set; }
     public string FolderFilter { get; set; } = "";
 
     /// Screen edge the grid is docked to. null = saved by a version that didn't store it.

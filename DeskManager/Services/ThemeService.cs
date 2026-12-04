@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using DeskManager.Models;
 
 namespace DeskManager.Services;
@@ -29,9 +30,21 @@ public static class ThemeService
         res["TitleBarBrush"]       = Brush(colors.TitleBarColor);
         res["GridBorderBrush"]     = Brush(colors.BorderColor);
         res["GridTextBrush"]       = Brush(colors.TextColor);
+        bool clear = Parse(colors.GridBackground).A < 48;
+        res["TextShadow"]          = Shadow(Parse(colors.TextColor));
+        res["GridShadow"]          = clear ? res["TextShadow"] : null;
+        res["SoftOpacity"]         = clear ? 1.0 : 0.65;
         res["GridCorner"]          = new CornerRadius(theme.CornerRadius);
         res["ItemIconSize"]        = (double)theme.IconSize;
         res["ItemWidth"]           = theme.IconSize + 38.0;
+    }
+
+    /// Without a background, names would disappear on parts of the wallpaper that have their color.
+    private static DropShadowEffect Shadow(Color text)
+    {
+        var shadow = new DropShadowEffect { BlurRadius = 4, ShadowDepth = 1, Opacity = 0.9, Color = text.R + text.G + text.B > 380 ? System.Windows.Media.Colors.Black : System.Windows.Media.Colors.White };
+        shadow.Freeze();
+        return shadow;
     }
 
     private static bool WindowsIsLight =>

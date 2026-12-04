@@ -372,8 +372,9 @@ public partial class GridWindow : Window
     {
         if (!keepFolder || grid != _active || grid.FolderPath == null || _folder?.StartsWith(grid.FolderPath) != true)
             _folder = grid.FolderPath;
-        if (!keepFolder || grid != _active) FilterBox.Text = grid.FolderFilter;
+        bool changed = !keepFolder || grid != _active;
         _active = grid;
+        if (changed) FilterBox.Text = grid.FolderFilter;
         ApplyShape();
         ShowTabs();
         WatchFolder();
@@ -630,6 +631,17 @@ public partial class GridWindow : Window
 
         menu.Add("Hide names", () => Change(() => grid.HideNames = !grid.HideNames), "\uE8D2", grid.HideNames);
 
+        bool shadow = Inside.Effect != null;
+        menu.Add("Text shadow", () => Change(() => grid.TextShadow = !shadow), "\uE8D3", shadow);
+
+        menu.Add("Always show search", () =>
+        {
+            _fitted = false;
+            if (grid.ShowSearch) FilterBox.Text = "";
+            Change(() => grid.ShowSearch = !grid.ShowSearch);
+            Dispatcher.BeginInvoke(FitOnce, DispatcherPriority.ContextIdle);
+        }, "\uE721", grid.ShowSearch);
+
         menu.Add("Show as list", () => Change(() => grid.ListView = !grid.ListView), "\uEA37", grid.ListView);
 
         menu.Items.Add(new Separator());
@@ -644,7 +656,7 @@ public partial class GridWindow : Window
         }
         else
         {
-            menu.Add("Search…", SearchFolder, "");
+            if (!grid.ShowSearch) menu.Add("Search…", SearchFolder, "");
             if (GridContent.IsRealFolder(grid.FolderPath))
             {
                 var sort = menu.Add("Sort by", glyph: "\uE8CB");
@@ -723,12 +735,21 @@ public partial class GridWindow : Window
         UpdateMask();
         Hint.Text = "";
         // Only when needed, so the rows are in the same place in all tabs.
-        FolderBar.Visibility = _folder != null && (_searching || _folder != _active.FolderPath || FilterBox.Text != "") ? Visibility.Visible : Visibility.Collapsed;
+        bool inside = _folder != _active.FolderPath;
+        FolderBar.Visibility = _active.ShowSearch || _searching || inside || FilterBox.Text != "" ? Visibility.Visible : Visibility.Collapsed;
+        UpButton.Visibility = FolderName.Visibility = inside ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_active.TextShadow == false) Inside.Effect = null;
+        else Inside.SetResourceReference(EffectProperty, _active.TextShadow == true ? "TextShadow" : "GridShadow");
+        ExplorerButton.Visibility = GridContent.IsRealFolder(_folder) ? Visibility.Visible : Visibility.Collapsed;
+        ExplorerButton.LayoutTransform = Vertical ? new RotateTransform(-90) : Transform.Identity; // the bar stands upright at the sides
 
         if (_folder == null)
         {
-            foreach (var item in Organizer.Sort(_active.Items, _active.Sort)) _items.Add(new GridItem(item, item.Name, item.Game == null ? null : GameFinder.Describe(item, DateTime.Today)));
-            if (_items.Count == 0) Hint.Text = "Drop files here";
+            var search = FilterBox.Text.Trim();
+            foreach (var item in Organizer.Sort(_active.Items, _active.Sort).Where(i => i.Name.Contains(search, StringComparison.CurrentCultureIgnoreCase)))
+                _items.Add(new GridItem(item, item.Name, item.Game == null ? null : GameFinder.Describe(item, DateTime.Today)));
+            if (_items.Count == 0) Hint.Text = search == "" ? "Drop files here" : "Nothing found";
             LoadIcons();
         }
         else if (_folder == GridContent.Sessions) ShowSessions(FilterBox.Text.Trim(), _iconLoad.Token);
@@ -756,12 +777,31 @@ public partial class GridWindow : Window
         ShowUsage(sessions, limits);
 
         if (search == "" && sessions.Count > 0) AddSession(sessions[0] with { Id = "", Title = "New session", Status = "", Pid = 0 }, "\uE710");
-        foreach (var session in sessions.Where(s => s.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase))) AddSession(session, null);
+        foreach (var session in sessions.Where(s => s.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase)))
+            AddSession(session, SessionIcon(session.Program));
         Hint.Text = _items.Count > 0 ? "" : search == "" ? "Sessions of Claude Code and Codex show up here" : "No matching sessions";
         LoadIcons();
+        if (!_fitted) _ = Dispatcher.BeginInvoke(FitOnce, DispatcherPriority.ContextIdle);
     }
 
-    private void AddSession(AiSession session, string? icon) =>
+    private static string SessionIcon(string program) => Path.Combine(AppContext.BaseDirectory, program + ".ico") + "|0";
+
+    private void AskNewSession(AiSession session)
+    {
+        var menu = new ContextMenu();
+        foreach (var (program, name) in new[] { ("claude", "Claude Code"), ("codex", "Codex") })
+        {
+            if (SessionFinder.ProgramPath(program) == null) continue;
+            var image = new Image { Width = 18, Height = 18 };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+            IconHelper.Load(SessionIcon(program), 36, "", 0, CancellationToken.None, icon => image.Source = icon);
+            menu.Add(name, () => _manager.OpenSession(session with { Program = program })).Icon = image;
+        }
+        if (menu.Items.Count > 0) Open(menu);
+        else _manager.Notify("Claude Code and Codex weren't found on this PC.");
+    }
+
+    private void AddSession(AiSession session, string icon) =>
         _items.Add(new GridItem(new IconItemData { Path = SessionFinder.ProgramPath(session.Program) ?? session.Folder, Icon = icon }, session.Title, $"{session.Title}\n{session.Folder}") { Session = session });
 
     private async void UpdateSessions()
@@ -791,7 +831,11 @@ public partial class GridWindow : Window
 
             foreach (var path in paths.Take(MaxFolderItems))
                 _items.Add(new GridItem(new IconItemData { Path = path }, GridManager.DisplayName(path), search == "" || folder == GridContent.Recent ? null : Path.GetRelativePath(folder, path)));
-            if (paths.Count > MaxFolderItems) FolderName.Text += $" (first {MaxFolderItems} of {paths.Count})";
+            if (paths.Count > MaxFolderItems)
+            {
+                FolderName.Text += $" (first {MaxFolderItems} of {paths.Count})";
+                FolderName.Visibility = Visibility.Visible;
+            }
             Hint.Text = paths.Count > 0 ? "" : search == "" ? "This folder is empty" : "No matching files";
             LoadIcons();
         }
@@ -862,6 +906,8 @@ public partial class GridWindow : Window
         ShowItems();
     }
 
+    private void Explorer_Click(object sender, RoutedEventArgs e) => _manager.Launch(_folder!);
+
     private void Up_Click(object sender, RoutedEventArgs e) => Navigate(Path.GetDirectoryName(_folder)!);
 
     private void FilterBox_MouseDown(object sender, MouseButtonEventArgs e) { Win32Helper.Focus(Hwnd); FilterBox.Focus(); }
@@ -883,8 +929,11 @@ public partial class GridWindow : Window
 
     private void FilterBox_TextChanged(object sender, TextChangedEventArgs e) 
     {
-        _active.FolderFilter = FilterBox.Text;
-        _manager.SaveSoon();
+        if (_folder != null && _active.FolderFilter != FilterBox.Text)
+        {
+            _active.FolderFilter = FilterBox.Text;
+            _manager.SaveSoon();
+        }
         _folderTimer.Stop();
         _folderTimer.Start();
     }
@@ -893,7 +942,8 @@ public partial class GridWindow : Window
 
     private void OpenItem(GridItem item)
     {
-        if (item.Session != null) _manager.OpenSession(item.Session);
+        if (item.Session is { Id: "" } empty) AskNewSession(empty);
+        else if (item.Session != null) _manager.OpenSession(item.Session);
         else if (_folder != null && Directory.Exists(item.Data.Path)) Navigate(item.Data.Path);
         else _manager.Open(item.Data);
     }
@@ -902,18 +952,23 @@ public partial class GridWindow : Window
     {
         _pressedAt = e.GetPosition(this);
         _pressedItem = ItemOf(sender);
-        if (e.ClickCount == 2 && !_manager.Config.SingleClick) OpenItem(_pressedItem);
+        if (e.ClickCount == 2 && !OneClick(_pressedItem)) OpenItem(_pressedItem);
     }
 
     private void Item_LeftUp(object sender, MouseButtonEventArgs e)
     {
-        if (_manager.Config.SingleClick && _pressedItem == ItemOf(sender)) OpenItem(_pressedItem);
+        if (_pressedItem == ItemOf(sender) && OneClick(_pressedItem)) OpenItem(_pressedItem);
         _pressedItem = null;
     }
+
+    /// "New session" is a button, so it always takes one click.
+    private bool OneClick(GridItem item) => _manager.Config.SingleClick || item.Session is { Id: "" };
 
     private void Item_RightUp(object sender, MouseButtonEventArgs e)
     {
         var item = ItemOf(sender);
+        e.Handled = true;
+        if (item.Session is { Id: "" } empty) { AskNewSession(empty); return; }
         var menu = new ContextMenu();
         menu.Add("Open", () => OpenItem(item), "\uE8E5");
         if (item.Session is { } session)
@@ -940,7 +995,6 @@ public partial class GridWindow : Window
                 () => { if (_manager.RemoveItem(_active, item.Data)) ShowItems(); }, "\uE7A7");
         }
         Open(menu);
-        e.Handled = true;
     }
 
     private void AddSymbols(MenuItem menu, string? current, Action<string> pick)

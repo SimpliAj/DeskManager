@@ -42,7 +42,7 @@
                         <Image Source="{Binding Icon}" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality" Visibility="{DynamicResource IconVisibility}"/>
                         <Border Width="20" Height="20" CornerRadius="4" Background="#50808A94" Visibility="{DynamicResource IconMask}"/>
                     </Grid>
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Changed}" Foreground="{DynamicResource GridTextBrush}" Opacity="0.65" FontSize="11.5"
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Changed}" Foreground="{DynamicResource GridTextBrush}" Opacity="{DynamicResource SoftOpacity}" FontSize="11.5"
                                VerticalAlignment="Center" Margin="12,0,4,0"/>
                     <Grid VerticalAlignment="Center">
                         <TextBlock Text="{Binding Name}" Foreground="{DynamicResource GridTextBrush}" FontSize="12.5" Opacity="{DynamicResource NameOpacity}" TextTrimming="CharacterEllipsis"/>
@@ -58,7 +58,7 @@
 
     <Border x:Name="Frame" BorderThickness="1"
             Background="{DynamicResource GridBackgroundBrush}" BorderBrush="{DynamicResource GridBorderBrush}">
-        <Grid>
+        <Grid x:Name="Inside">
             <DockPanel>
                 <!-- Title bar with tabs -->
                 <Border x:Name="TitleBar" DockPanel.Dock="Top" Height="28" Background="{DynamicResource TitleBarBrush}"
@@ -66,6 +66,7 @@
                         MouseLeftButtonUp="TitleBar_LeftUp" LostMouseCapture="TitleBar_LostCapture" MouseRightButtonUp="TitleBar_RightUp" MouseWheel="TitleBar_Wheel">
                     <DockPanel Margin="4,0,2,0">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="ExplorerButton" Style="{StaticResource IconButton}" Content="&#xE838;" ToolTip="Open this folder in Explorer" Click="Explorer_Click"/>
                             <Button x:Name="MenuButton" Style="{StaticResource IconButton}" Content="&#xE712;" ToolTip="Grid options" Click="Menu_Click"/>
                             <Button x:Name="RollButton" Style="{StaticResource IconButton}" ToolTip="Roll up or open. Double-click for all grids" Click="Roll_Click"/>
                         </StackPanel>
@@ -79,16 +80,16 @@
 
                 <DockPanel x:Name="Body">
                     <!-- Folder navigation -->
-                    <DockPanel x:Name="FolderBar" DockPanel.Dock="Top" Margin="4,4,8,0" Visibility="Collapsed">
+                    <DockPanel x:Name="FolderBar" DockPanel.Dock="Top" Margin="8,4,8,0" Visibility="Collapsed">
                         <Button x:Name="UpButton" Style="{StaticResource IconButton}" Content="&#xE74A;" ToolTip="Up one folder" Click="Up_Click"/>
-                        <TextBox x:Name="FilterBox" DockPanel.Dock="Right" Width="96" Padding="4,1" FontSize="11.5" ToolTip="Search this folder and its subfolders"
+                        <TextBlock x:Name="FolderName" Foreground="{DynamicResource GridTextBrush}" FontSize="12" Margin="4,0,8,0" MaxWidth="150"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="12" Opacity="{DynamicResource SoftOpacity}" Margin="4,0,6,0"
+                                   Foreground="{DynamicResource GridTextBrush}" VerticalAlignment="Center"/>
+                        <TextBox x:Name="FilterBox" Padding="4,1" FontSize="11.5" ToolTip="Search this grid"
                                  Background="#20808A94" BorderBrush="#40808A94" Foreground="{DynamicResource GridTextBrush}"
                                  CaretBrush="{DynamicResource GridTextBrush}"
                                  PreviewMouseLeftButtonDown="FilterBox_MouseDown" TextChanged="FilterBox_TextChanged" LostKeyboardFocus="FilterBox_LostFocus"/>
-                        <TextBlock DockPanel.Dock="Right" Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="12" Opacity="0.7" Margin="0,0,6,0"
-                                   Foreground="{DynamicResource GridTextBrush}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="FolderName" Foreground="{DynamicResource GridTextBrush}" FontSize="12" Margin="4,0,8,0"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
 
                     <!-- Limits and tokens below the AI sessions -->
@@ -100,7 +101,7 @@
                                 <DataTemplate>
                                     <StackPanel Margin="6,0,6,6">
                                         <DockPanel>
-                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Until}" Opacity="0.65"/>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Until}" Opacity="{DynamicResource SoftOpacity}"/>
                                             <TextBlock Text="{Binding Used}" TextTrimming="CharacterEllipsis"/>
                                         </DockPanel>
                                         <ProgressBar Value="{Binding Percent, Mode=OneWay}" Height="4" Margin="0,4,0,0" Foreground="{DynamicResource GridTextBrush}">
@@ -117,11 +118,11 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <TextBlock x:Name="TokensToday" Opacity="0.65" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="TokensToday" Opacity="{DynamicResource SoftOpacity}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
 
                     <Grid>
-                        <TextBlock x:Name="Hint" Foreground="{DynamicResource GridTextBrush}" Opacity="0.65" FontSize="12" Margin="12"
+                        <TextBlock x:Name="Hint" Foreground="{DynamicResource GridTextBrush}" Opacity="{DynamicResource SoftOpacity}" FontSize="12" Margin="12"
                                    TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" Padding="7">
                             <ScrollViewer.Template>
