@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
+using Microsoft.VisualBasic.FileIO;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -26,6 +27,7 @@ public class GridManager
     private HwndSource? _bottomMarker;
     private DrawingOverlay? _dockPreview;
     private bool _peeking;
+    private IntPtr _peekedOver;
     private bool _closed;
 
     public AppConfig Config { get; private set; } = new();
@@ -67,6 +69,7 @@ public class GridManager
             ["hide"]   = ("Hide or show grids and icons", "", ToggleAll),
             ["roll"]   = ("Roll up or open all grids", "", ToggleRollUp),
             ["space"]  = ("Next space", "", NextSpace),
+            ["privacy"] = ("Turn privacy mode on or off", "", () => SetPrivacy(!Config.Privacy)),
             ["grid"]   = ("New grid", "", () => CreateGrid()),
         };
     }
@@ -92,12 +95,19 @@ public class GridManager
         Win32Helper.SetLayer(_bottomMarker.Handle, Win32Helper.HWND_BOTTOM);
         _foregroundHook = Win32Helper.SetWinEventHook(3, 3, IntPtr.Zero, _onForeground, 0, 0, 0);
 
+        if (!IconsShown) Win32Helper.ShowDesktopIcons(false);
         SyncWindows();
         foreach (var watcher in _desktopWatchers) watcher.EnableRaisingEvents = true;
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             foreach (var window in _windows) { window.PlaceForDisplay(); window.Refresh(); }
         });
+
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) =>
+        {
+            if (e.Category == Microsoft.Win32.UserPreferenceCategory.General && Config.Theme.MatchWindows)
+                Application.Current?.Dispatcher.BeginInvoke(ApplyTheme);
+        };
 
         RegisterHotkeys();
         ComponentDispatcher.ThreadPreprocessMessage += (ref MSG msg, ref bool handled) =>
@@ -115,7 +125,7 @@ public class GridManager
         _closed = true;
         Win32Helper.UnhookWinEvent(_foregroundHook);
         foreach (var watcher in _desktopWatchers) watcher.Dispose();
-        if (!IconsVisible) Win32Helper.ShowDesktopIcons(true);
+        if (!IconsShown) Win32Helper.ShowDesktopIcons(true);
         foreach (var window in _windows) window.SaveGeometry();
         _storage.RestoreAll(Config.Spaces.SelectMany(s => s.Grids));
         Save();
@@ -167,6 +177,7 @@ public class GridManager
         foreach (var window in _windows.Where(w => !roots.Contains(w.Root)).ToList())
         {
             _windows.Remove(window);
+            _selected.Remove(window);
             window.Close();
         }
         foreach (var window in _windows) window.Refresh();
@@ -184,6 +195,34 @@ public class GridManager
     public GridWindow? TabTargetAt(GridWindow moving, Win32Helper.POINT point) =>
         VisibleWindows.FirstOrDefault(w => w != moving && w.TitleContains(point));
 
+    // ─── Moving several grids together ──────────────────────────────────────
+
+    private readonly HashSet<GridWindow> _selected = [];
+
+    public bool IsSelected(GridWindow window) => _selected.Contains(window);
+
+    public void ToggleSelected(GridWindow window)
+    {
+        if (!_selected.Remove(window)) _selected.Add(window);
+        window.ShowSelected(_selected.Contains(window));
+    }
+
+    public void ClearSelection()
+    {
+        foreach (var window in _selected) window.ShowSelected(false);
+        _selected.Clear();
+    }
+
+    public void MoveSelected(GridWindow leader, int dx, int dy)
+    {
+        foreach (var window in _selected.Where(w => w != leader)) window.MoveBy(dx, dy);
+    }
+
+    public void SaveSelected()
+    {
+        foreach (var window in _selected) window.SaveGeometry();
+    }
+
     public void HighlightTabTarget(GridWindow? target)
     {
         foreach (var window in _windows) window.SetTabTarget(window == target);
@@ -200,9 +239,10 @@ public class GridManager
     private void UpdateLayer()
     {
         if (_closed) return;
-        Win32Helper.GetWindowThreadProcessId(Win32Helper.GetForegroundWindow(), out int pid);
+        var active = Win32Helper.GetForegroundWindow();
+        Win32Helper.GetWindowThreadProcessId(active, out int pid);
         if (pid == Environment.ProcessId) return;
-        _peeking = false;
+        if (active != _peekedOver) _peeking = false; // Windows reports the same window again after a click on a grid
         // "Show desktop" raises the desktop a moment after it takes focus.
         Application.Current.Dispatcher.InvokeAsync(async () =>
         {
@@ -223,7 +263,18 @@ public class GridManager
     private void TogglePeek()
     {
         _peeking = !_peeking;
+        _peekedOver = Win32Helper.GetForegroundWindow();
         if (_peeking && !GridsVisible) SetVisible(grids: true, icons: IconsVisible);
+        ApplyLayer();
+    }
+
+    /// A click next to the grids ends peeking.
+    public void OnMouseDown(Win32Helper.POINT point)
+    {
+        if (!_peeking) return;
+        Win32Helper.GetWindowThreadProcessId(Win32Helper.WindowFromPoint(point), out int pid);
+        if (pid == Environment.ProcessId) return;
+        _peeking = false;
         ApplyLayer();
     }
 
@@ -232,9 +283,27 @@ public class GridManager
         if (grids != GridsVisible)
             foreach (var window in _windows)
                 if (grids) window.Show(); else window.Hide();
-        if (icons != IconsVisible) Win32Helper.ShowDesktopIcons(icons);
+        bool shown = IconsShown;
         GridsVisible = grids;
         IconsVisible = icons;
+        if (IconsShown != shown) Win32Helper.ShowDesktopIcons(IconsShown);
+    }
+
+    /// Loose desktop icons can't be masked one by one, so privacy mode hides them.
+    private bool IconsShown => IconsVisible && !(Config.Privacy && Config.PrivacyDesktop);
+
+    public event Action? PrivacyChanged;
+
+    public void SetPrivacy(bool on) => ChangePrivacy(() => Config.Privacy = on);
+
+    public void ChangePrivacy(Action change)
+    {
+        bool shown = IconsShown;
+        change();
+        if (IconsShown != shown) Win32Helper.ShowDesktopIcons(IconsShown);
+        foreach (var window in _windows) window.UpdateMask();
+        PrivacyChanged?.Invoke();
+        SaveSoon();
     }
 
     public void ToggleAll()
@@ -299,6 +368,42 @@ public class GridManager
             AddItem(grid, path, _storage.Store(path), index++);
         }
         SaveSoon();
+    }
+
+    /// Moves or copies files into a real folder. Windows asks before anything is replaced.
+    public void PutInFolder(List<string> paths, string folder, bool copy)
+    {
+        var names = Config.Spaces.SelectMany(s => s.Grids).SelectMany(g => g.Items).Where(i => i.OriginalPath != null && paths.Contains(i.Path))
+            .GroupBy(i => i.Path).ToDictionary(g => g.Key, g => Path.GetFileName(g.First().OriginalPath!));
+        var thread = new Thread(() =>
+        {
+            string? error = null;
+            foreach (var path in paths)
+            {
+                var target = Path.Combine(folder, names.GetValueOrDefault(path, Path.GetFileName(path)));
+                try
+                {
+                    const UIOption ui = UIOption.AllDialogs;
+                    const UICancelOption cancel = UICancelOption.DoNothing;
+                    if (Directory.Exists(path))
+                    {
+                        if (copy) FileSystem.CopyDirectory(path, target, ui, cancel); else FileSystem.MoveDirectory(path, target, ui, cancel);
+                    }
+                    else if (copy) FileSystem.CopyFile(path, target, ui, cancel);
+                    else FileSystem.MoveFile(path, target, ui, cancel);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException) { error = $"Couldn't put {Path.GetFileName(target)} into the folder: {e.Message}"; }
+            }
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (error != null) Notify(error);
+                foreach (var grid in Config.Spaces.SelectMany(s => s.Grids))
+                    grid.Items.RemoveAll(i => paths.Contains(i.Path) && !ItemStorage.Exists(i.Path));
+                SyncWindows();
+            });
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
     }
 
     private static void AddItem(GridData grid, string path, string? stored, int index) =>

@@ -8,6 +8,20 @@ public class AppConfig
     public bool NotificationsEnabled { get; set; } = true;
     public bool LockGrids { get; set; }
 
+    public bool Privacy { get; set; }
+    public bool PrivacyNames { get; set; } = true;
+    public bool PrivacyIcons { get; set; } = true;
+    public bool PrivacyTitles { get; set; }
+    public bool PrivacyDesktop { get; set; } = true;
+
+    public bool SingleClick { get; set; }
+
+    /// Docked grids open with a click instead of when the cursor is over them.
+    public bool ClickToOpen { get; set; }
+
+    /// Folder grids return to their first folder when the cursor leaves.
+    public bool FolderHome { get; set; }
+
     /// Keep sorting new desktop files into grids by category.
     public bool AutoOrganize { get; set; }
 
@@ -36,6 +50,9 @@ public class ThemeConfig
     public string TitleBarColor  { get; set; } = "#F0313840";
     public string BorderColor    { get; set; } = "#40AEBBC7";
     public string TextColor      { get; set; } = "#FFF1F4F6";
+    /// Light or dark colors, following Windows. The colors above are kept for when this is off.
+    public bool MatchWindows { get; set; }
+
     public double CornerRadius   { get; set; } = 8;
     public int    IconSize       { get; set; } = 40;
 
@@ -73,6 +90,8 @@ public class GridData
 
     public SortMode Sort { get; set; }
     public bool HideNames { get; set; }
+    public bool ListView { get; set; }
+    public string FolderFilter { get; set; } = "";
 
     /// Screen edge the grid is docked to. null = saved by a version that didn't store it.
     public GridEdge? Edge { get; set; }

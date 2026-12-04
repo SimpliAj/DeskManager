@@ -29,6 +29,7 @@ public class DesktopDrawService : IDisposable
 
     public event Action<Rect>? GridDrawn;
     public event Action? LeftDoubleClicked;
+    public event Action<Win32Helper.POINT>? MouseDown;
     public event Action? RightDoubleClicked;
 
     public DesktopDrawService()
@@ -64,6 +65,7 @@ public class DesktopDrawService : IDisposable
             return false;
         }
 
+        if (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN) _dispatcher.BeginInvoke(() => MouseDown?.Invoke(point));
         if (message is not (WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_RBUTTONUP)) return false;
         if ((Win32Helper.GetAsyncKeyState(0x11) & 0x8000) == 0 || !Win32Helper.IsDesktop(Win32Helper.WindowFromPoint(point))) return false;
 

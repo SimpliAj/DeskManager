@@ -14,9 +14,11 @@
 - **Tabs:** drop one grid's title bar on another to combine them, each with its own label color
 - **Search:** Ctrl + Alt + F finds anything in your grids
 - **Peek:** Ctrl + Alt + Space brings all grids in front of your windows
-- **Folder grids:** show any folder on the desktop, move through its subfolders and filter by name
+- **Folder grids:** show any folder on the desktop, search its subfolders and drop files in to move them there
+- **Privacy mode:** hides names and icons until you point at a grid
+- **Icons or list:** show a grid as icons or as a list
 - **Sorting:** by name, most used, least used, recently used, newest or type
-- **Looks:** themes, your own colors, icon tint, icons without names
+- **Looks:** themes, light or dark to match Windows, your own colors, icon tint, icons without names
 - **Spaces and saved layouts:** separate sets of grids, and arrangements you can return to
 - **Updates:** tells you about new versions, shows what changed and installs them
 
@@ -28,7 +30,7 @@ You can see and change all shortcuts under Settings > Shortcuts.
 
 ## 🗂️ Where your files are
 
-While DeskManager runs, desktop files in a grid are kept in `%APPDATA%\DeskManager\Items`. They return to the desktop when you exit. Files from other folders are never moved; the grid only links to them. DeskManager never overwrites or deletes your files.
+While DeskManager runs, desktop files in a grid are kept in `%APPDATA%\DeskManager\Items`. They return to the desktop when you exit. Files from other folders stay where they are; the grid only links to them. The exception is a folder grid: files you drop in are moved to that folder, or copied if you hold Ctrl. Windows asks before replacing a file.
 
 ## 🚀 Installation
 

@@ -24,14 +24,18 @@ public static class ThemeService
     public static void Apply(ThemeConfig theme)
     {
         var res = Application.Current.Resources;
-        res["GridBackgroundBrush"] = Brush(Clickable(theme.GridBackground));
-        res["TitleBarBrush"]       = Brush(theme.TitleBarColor);
-        res["GridBorderBrush"]     = Brush(theme.BorderColor);
-        res["GridTextBrush"]       = Brush(theme.TextColor);
+        var colors = theme.MatchWindows ? Presets.First(p => p.Name == (WindowsIsLight ? "Paper" : "Graphite")).Theme : theme;
+        res["GridBackgroundBrush"] = Brush(Clickable(colors.GridBackground));
+        res["TitleBarBrush"]       = Brush(colors.TitleBarColor);
+        res["GridBorderBrush"]     = Brush(colors.BorderColor);
+        res["GridTextBrush"]       = Brush(colors.TextColor);
         res["GridCorner"]          = new CornerRadius(theme.CornerRadius);
         res["ItemIconSize"]        = (double)theme.IconSize;
         res["ItemWidth"]           = theme.IconSize + 38.0;
     }
+
+    private static bool WindowsIsLight =>
+        Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is not 0;
 
     /// Windows sends clicks on fully transparent areas to whatever is behind them, so at least a trace of color stays.
     private static string Clickable(string hex) => WithAlpha(hex, Math.Max((byte)1, Parse(hex).A));

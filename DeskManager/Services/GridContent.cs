@@ -1,15 +1,24 @@
 using System.IO;
+using System.IO.Enumeration;
 
 namespace DeskManager.Services;
 
 public static class GridContent
 {
+    /// Accepts file types ("pdf, jpg") and name patterns with a star ("*invoice*").
     public static bool MatchesTypes(string? types, string path)
     {
         var ext = Path.GetExtension(path).TrimStart('.');
-        return ext != "" && (types ?? "")
-            .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
-            .Any(t => t.TrimStart('*', '.').Equals(ext, StringComparison.OrdinalIgnoreCase));
+        foreach (var entry in (types ?? "").Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (entry.Contains('*') && !entry.StartsWith("*."))
+            {
+                if (FileSystemName.MatchesSimpleExpression(entry, Path.GetFileName(path))) return true;
+            }
+            else if (ext != "" && entry.Split(' ').Any(t => t.TrimStart('*', '.').Equals(ext, StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
     }
 
     /// Folders first, then files. Hidden and system entries are left out.
@@ -24,6 +33,24 @@ public static class GridContent
             .OrderBy(e => e is FileInfo)
             .ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(e => e.FullName).ToList();
+
+    /// Finds files and folders by name, also in subfolders. Closest matches come first.
+    public static List<string> SearchFolder(string folder, string text, int max, CancellationToken cancel) =>
+        Directory.EnumerateFileSystemEntries(folder, "*", new EnumerationOptions
+            {
+                AttributesToSkip = FileAttributes.Hidden | FileAttributes.System,
+                IgnoreInaccessible = true, RecurseSubdirectories = true, MaxRecursionDepth = 8
+            })
+            .TakeWhile(_ => !cancel.IsCancellationRequested)
+            .Where(p => Path.GetFileName(p).Contains(text, StringComparison.CurrentCultureIgnoreCase))
+            .Take(max)
+            .OrderBy(p => p.Count(c => c == Path.DirectorySeparatorChar))
+            .ThenBy(Path.GetFileName, StringComparer.CurrentCultureIgnoreCase).ToList();
+
+    /// Leaves out what is already in the folder, and folders that would end up inside themselves.
+    public static List<string> CanGoInto(string folder, IEnumerable<string> paths) => paths.Where(p =>
+        !string.Equals(Path.GetDirectoryName(p), folder, StringComparison.OrdinalIgnoreCase) &&
+        !(folder + Path.DirectorySeparatorChar).StartsWith(p + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToList();
 
     /// Recolors BGRA pixels by brightness. Dark parts keep a third of the color so they stay visible.
     public static void Tint(byte[] bgra, byte r, byte g, byte b, int strength)

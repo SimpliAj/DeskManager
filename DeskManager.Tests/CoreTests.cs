@@ -240,6 +240,10 @@ public class GridContentTests : TempDirTest
     [InlineData("pdf", "a.docx", false)]
     [InlineData("pdf", "pdf", false)]
     [InlineData(null, "a.pdf", false)]
+    [InlineData("pdf jpg", "a.jpg", true)]
+    [InlineData("*invoice*", "March Invoice 2.pdf", true)]
+    [InlineData("pdf, my scan*", "My scan 4.png", true)]
+    [InlineData("*invoice*", "offer.pdf", false)]
     public void Matches_file_types(string? types, string file, bool expected) =>
         Assert.Equal(expected, GridContent.MatchesTypes(types, file));
 
@@ -250,6 +254,22 @@ public class GridContentTests : TempDirTest
         File.SetAttributes(Write(Root, "hidden.txt"), FileAttributes.Hidden);
         Assert.Equal(["zeta", "alpha.txt", "beta.txt"], GridContent.ListFolder(Root, "").Select(Path.GetFileName));
         Assert.Equal(["beta.txt", ], GridContent.ListFolder(Root, "BET").Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void Search_also_looks_in_subfolders()
+    {
+        Write(Dir(@"2025\March"), "invoice.pdf"); Write(Root, "invoice.txt"); Write(Root, "other.txt");
+        Assert.Equal(["invoice.txt", "invoice.pdf"], GridContent.SearchFolder(Root, "INVO", 10, default).Select(Path.GetFileName));
+        Assert.Single(GridContent.SearchFolder(Root, "invo", 1, default));
+    }
+
+    [Fact]
+    public void A_folder_cannot_be_moved_into_itself_or_where_it_already_is()
+    {
+        var folder = Dir("a"); var inner = Dir(@"a\b"); var file = Write(Root, "f.txt"); Write(Dir("ab"), "x.txt");
+        Assert.Equal([file], GridContent.CanGoInto(folder, [folder, inner, file]));
+        Assert.Equal([Dir("ab")], GridContent.CanGoInto(folder, [Dir("ab")]));
     }
 
     [Fact]

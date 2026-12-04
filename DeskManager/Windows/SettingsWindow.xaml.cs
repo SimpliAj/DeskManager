@@ -37,6 +37,10 @@ public partial class SettingsWindow : Window
 
         Autostart.IsChecked = AutostartHelper.IsAutostartEnabled();
         LockGrids.IsChecked = manager.Config.LockGrids;
+        SingleClick.IsChecked = manager.Config.SingleClick;
+        ClickToOpen.IsChecked = manager.Config.ClickToOpen;
+        FolderHome.IsChecked = manager.Config.FolderHome;
+        ShowPrivacy();
         LookForUpdates.IsChecked = manager.Config.CheckForUpdates;
         InstallUpdates.IsChecked = manager.Config.InstallUpdates;
         AutoMode.IsChecked = manager.Config.AutoOrganize;
@@ -49,7 +53,8 @@ public partial class SettingsWindow : Window
         ShowHotkeys();
         ShowOrganize();
         manager.SpacesChanged += ShowSpaces;
-        Closed += (_, _) => manager.SpacesChanged -= ShowSpaces;
+        manager.PrivacyChanged += ShowPrivacy;
+        Closed += (_, _) => { manager.SpacesChanged -= ShowSpaces; manager.PrivacyChanged -= ShowPrivacy; };
         NavAppearance.IsChecked = true;
     }
 
@@ -58,6 +63,7 @@ public partial class SettingsWindow : Window
         PageAppearance.Visibility = Show(NavAppearance);
         PageOrganize.Visibility = Show(NavOrganize);
         PageSpaces.Visibility = Show(NavSpaces);
+        PagePrivacy.Visibility = Show(NavPrivacy);
         PageShortcuts.Visibility = Show(NavShortcuts);
         PageGeneral.Visibility = Show(NavGeneral);
         Scroller.ScrollToTop();
@@ -96,6 +102,11 @@ public partial class SettingsWindow : Window
         TintRow.Visibility = Theme.IconTint == "" ? Visibility.Collapsed : Visibility.Visible;
 
         Presets.Children.Clear();
+        var match = MakeButton("Match Windows", () => { Theme.MatchWindows = true; Apply(); });
+        match.Margin = new(0, 0, 8, 8);
+        match.ToolTip = "Light or dark, like the rest of Windows";
+        if (Theme.MatchWindows) match.Style = (Style)FindResource("PrimaryButton");
+        Presets.Children.Add(match);
         foreach (var (name, preset) in ThemeService.Presets)
         {
             var button = new Button
@@ -107,12 +118,14 @@ public partial class SettingsWindow : Window
             {
                 (Theme.GridBackground, Theme.TitleBarColor, Theme.BorderColor, Theme.TextColor) =
                     (preset.GridBackground, preset.TitleBarColor, preset.BorderColor, preset.TextColor);
+                Theme.MatchWindows = false;
                 Apply();
             };
             Presets.Children.Add(button);
         }
 
         ColorRows.Children.Clear();
+        ColorsTitle.Visibility = ColorRows.Visibility = Theme.MatchWindows ? Visibility.Collapsed : Visibility.Visible;
         AddColorRow("Background", () => Theme.GridBackground, c => Theme.GridBackground = c);
         AddColorRow("Title bar", () => Theme.TitleBarColor, c => Theme.TitleBarColor = c);
         AddColorRow("Border", () => Theme.BorderColor, c => Theme.BorderColor = c);
@@ -379,6 +392,7 @@ public partial class SettingsWindow : Window
             ("Draw a new grid", "Ctrl + drag on the desktop"),
             ("Hide or show grids and icons", "Ctrl + double-click the desktop"),
             ("Hide or show only desktop icons", "Ctrl + right double-click the desktop"),
+            ("Move several grids together", "Shift + click their title bars, then drag one"),
             ("Combine grids into tabs", "Drop one title bar on another"),
             ("Switch tabs", "Click, or scroll over the title bar"),
             ("Rename a grid", "Double-click its title"),
@@ -388,6 +402,25 @@ public partial class SettingsWindow : Window
         foreach (var (what, how) in rows)
             ShortcutRows.Children.Add(new HeaderedContentControl { Header = what, Content = new TextBlock { Text = how, Foreground = (Brush)FindResource("Label") } });
     }
+
+    // ─── Privacy ────────────────────────────────────────────────────────────
+
+    private void ShowPrivacy()
+    {
+        var config = _manager.Config;
+        (Privacy.IsChecked, PrivacyNames.IsChecked, PrivacyIcons.IsChecked, PrivacyTitles.IsChecked, PrivacyDesktop.IsChecked) =
+            (config.Privacy, config.PrivacyNames, config.PrivacyIcons, config.PrivacyTitles, config.PrivacyDesktop);
+    }
+
+    private void Privacy_Click(object sender, RoutedEventArgs e) => _manager.ChangePrivacy(() =>
+    {
+        var config = _manager.Config;
+        config.Privacy = Privacy.IsChecked == true;
+        config.PrivacyNames = PrivacyNames.IsChecked == true;
+        config.PrivacyIcons = PrivacyIcons.IsChecked == true;
+        config.PrivacyTitles = PrivacyTitles.IsChecked == true;
+        config.PrivacyDesktop = PrivacyDesktop.IsChecked == true;
+    });
 
     // ─── General ────────────────────────────────────────────────────────────
 
@@ -407,6 +440,14 @@ public partial class SettingsWindow : Window
     {
         _manager.Config.LockGrids = LockGrids.IsChecked == true;
         _manager.ApplyTheme();
+    }
+
+    private void Behavior_Click(object sender, RoutedEventArgs e)
+    {
+        _manager.Config.SingleClick = SingleClick.IsChecked == true;
+        _manager.Config.ClickToOpen = ClickToOpen.IsChecked == true;
+        _manager.Config.FolderHome = FolderHome.IsChecked == true;
+        _manager.SaveSoon();
     }
 
     private void Updates_Click(object sender, RoutedEventArgs e)

@@ -66,6 +66,7 @@ public partial class App : Application
             return;
         }
         BuildTray(_manager);
+        _tray!.Visible = testDir == null; // a test copy next to the real one would only confuse
         _manager.Notified += text => { if (_manager.Config.NotificationsEnabled) ShowBalloon(text, isUpdate: false); };
         _manager.SettingsRequested += OpenSettings;
         _manager.SearchRequested += ToggleSearch;
@@ -73,6 +74,7 @@ public partial class App : Application
 
         _drawService = new DesktopDrawService();
         _drawService.GridDrawn += rect => _manager.CreateGrid(rect);
+        _drawService.MouseDown += _manager.OnMouseDown;
         _drawService.LeftDoubleClicked += _manager.ToggleAll;
         _drawService.RightDoubleClicked += _manager.ToggleDesktopIcons;
 
@@ -117,6 +119,7 @@ public partial class App : Application
         foreach (var space in manager.Config.Spaces)
             spaces.Add(space.Name, () => manager.SwitchSpace(space.Id), isChecked: space == manager.ActiveSpace);
 
+        menu.Add("Privacy mode", () => manager.SetPrivacy(!manager.Config.Privacy), "\uED1A", manager.Config.Privacy);
         menu.Add("Lock grids", () => { manager.Config.LockGrids = !manager.Config.LockGrids; manager.ApplyTheme(); }, "\uE72E", manager.Config.LockGrids);
 
         menu.Items.Add(new Separator());

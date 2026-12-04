@@ -47,6 +47,7 @@
             <RadioButton x:Name="NavAppearance" Style="{StaticResource NavItem}" Tag="&#xE790;" Content="Appearance" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavOrganize"   Style="{StaticResource NavItem}" Tag="&#xE8CB;" Content="Organize" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavSpaces"     Style="{StaticResource NavItem}" Tag="&#xE737;" Content="Spaces" Checked="Nav_Checked"/>
+            <RadioButton x:Name="NavPrivacy"    Style="{StaticResource NavItem}" Tag="&#xED1A;" Content="Privacy" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavShortcuts"  Style="{StaticResource NavItem}" Tag="&#xE962;" Content="Shortcuts" Checked="Nav_Checked"/>
             <RadioButton x:Name="NavGeneral"    Style="{StaticResource NavItem}" Tag="&#xE713;" Content="General" Checked="Nav_Checked"/>
         </StackPanel>
@@ -75,7 +76,7 @@
                     <TextBlock Text="Theme" Style="{StaticResource Section}"/>
                     <WrapPanel x:Name="Presets"/>
 
-                    <TextBlock Text="Colors" Style="{StaticResource Section}"/>
+                    <TextBlock x:Name="ColorsTitle" Text="Colors" Style="{StaticResource Section}"/>
                     <StackPanel x:Name="ColorRows"/>
 
                     <TextBlock Text="Icons and shape" Style="{StaticResource Section}"/>
@@ -120,6 +121,18 @@
                     <Button Content="New space" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,16,0,0" Click="NewSpace_Click"/>
                 </StackPanel>
 
+                <StackPanel x:Name="PagePrivacy" Visibility="Collapsed">
+                    <TextBlock Text="Privacy" Style="{StaticResource PageTitle}"/>
+                    <HeaderedContentControl Header="Privacy mode" Tag="Covers your grids while you stream or share your screen. Point at a grid to see it.">
+                        <CheckBox x:Name="Privacy" Click="Privacy_Click"/>
+                    </HeaderedContentControl>
+                    <TextBlock Text="What to cover" Style="{StaticResource Section}"/>
+                    <HeaderedContentControl Header="Names"><CheckBox x:Name="PrivacyNames" Click="Privacy_Click"/></HeaderedContentControl>
+                    <HeaderedContentControl Header="Icons"><CheckBox x:Name="PrivacyIcons" Click="Privacy_Click"/></HeaderedContentControl>
+                    <HeaderedContentControl Header="Grid titles"><CheckBox x:Name="PrivacyTitles" Click="Privacy_Click"/></HeaderedContentControl>
+                    <HeaderedContentControl Header="Icons outside of grids" Tag="Hidden completely until you turn privacy mode off."><CheckBox x:Name="PrivacyDesktop" Click="Privacy_Click"/></HeaderedContentControl>
+                </StackPanel>
+
                 <StackPanel x:Name="PageShortcuts" Visibility="Collapsed">
                     <TextBlock Text="Shortcuts" Style="{StaticResource PageTitle}"/>
                     <TextBlock Text="Keyboard" Style="{StaticResource Section}" Margin="0,0,0,6"/>
@@ -131,6 +144,9 @@
                 <StackPanel x:Name="PageGeneral" Visibility="Collapsed">
                     <TextBlock Text="General" Style="{StaticResource PageTitle}"/>
                     <HeaderedContentControl Header="Start with Windows"><CheckBox x:Name="Autostart" Click="Autostart_Click"/></HeaderedContentControl>
+                    <HeaderedContentControl Header="Open with a single click"><CheckBox x:Name="SingleClick" Click="Behavior_Click"/></HeaderedContentControl>
+                    <HeaderedContentControl Header="Click to open docked grids" Tag="Otherwise they open when you point at them."><CheckBox x:Name="ClickToOpen" Click="Behavior_Click"/></HeaderedContentControl>
+                    <HeaderedContentControl Header="Folder grids start over" Tag="They go back to their first folder when you move the mouse away."><CheckBox x:Name="FolderHome" Click="Behavior_Click"/></HeaderedContentControl>
                     <HeaderedContentControl Header="Lock grids" Tag="Grids can't be moved or resized by accident."><CheckBox x:Name="LockGrids" Click="Lock_Click"/></HeaderedContentControl>
                     <HeaderedContentControl Header="Notifications" Tag="Shows how to bring things back after you hide them, and tells you when something fails.">
                         <CheckBox x:Name="Notifications" Click="Notifications_Click"/>

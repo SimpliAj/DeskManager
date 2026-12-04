@@ -4,7 +4,57 @@
         Title="DeskManager grid" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ShowInTaskbar="False" ShowActivated="False" ResizeMode="NoResize"
         FontFamily="{StaticResource UiFont}" UseLayoutRounding="True"
-        AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop">
+        AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop" MouseEnter="OnMouseEnter" MouseLeave="OnMouseLeave">
+    <Window.Resources>
+        <ItemsPanelTemplate x:Key="IconPanel"><WrapPanel/></ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="ListPanel"><StackPanel/></ItemsPanelTemplate>
+
+        <DataTemplate x:Key="IconCell">
+            <Border x:Name="Cell" Width="{DynamicResource ItemWidth}" CornerRadius="5" Padding="3,6" Margin="1"
+                    Background="Transparent" Opacity="{Binding Opacity}" ToolTip="{Binding Tip}"
+                    ToolTipService.InitialShowDelay="900" ToolTipService.IsEnabled="{DynamicResource NamesShown}"
+                    MouseLeftButtonDown="Item_LeftDown" MouseLeftButtonUp="Item_LeftUp" MouseMove="Item_Move" MouseRightButtonUp="Item_RightUp">
+                <StackPanel>
+                    <Grid HorizontalAlignment="Center">
+                        <Image Source="{Binding Icon}" Width="{DynamicResource ItemIconSize}" Height="{DynamicResource ItemIconSize}"
+                               RenderOptions.BitmapScalingMode="HighQuality" Visibility="{DynamicResource IconVisibility}"/>
+                        <Border Width="{DynamicResource ItemIconSize}" Height="{DynamicResource ItemIconSize}" CornerRadius="8" Background="#50808A94"
+                                Visibility="{DynamicResource IconMask}"/>
+                    </Grid>
+                    <Grid Margin="0,4,0,0" Visibility="{DynamicResource NameVisibility}">
+                        <TextBlock Text="{Binding Name}" Foreground="{DynamicResource GridTextBrush}" FontSize="11.5" Opacity="{DynamicResource NameOpacity}"
+                                   TextAlignment="Center" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="31"/>
+                        <Border Height="8" Margin="10,4" CornerRadius="4" VerticalAlignment="Top" Background="#50808A94" Visibility="{DynamicResource NameMask}"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <Trigger SourceName="Cell" Property="IsMouseOver" Value="True"><Setter TargetName="Cell" Property="Background" Value="#30808A94"/></Trigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate x:Key="ListCell">
+            <Border x:Name="Cell" CornerRadius="4" Padding="6,3" Background="Transparent" Opacity="{Binding Opacity}" ToolTip="{Binding Tip}"
+                    ToolTipService.InitialShowDelay="900" ToolTipService.IsEnabled="{DynamicResource NamesShown}"
+                    MouseLeftButtonDown="Item_LeftDown" MouseLeftButtonUp="Item_LeftUp" MouseMove="Item_Move" MouseRightButtonUp="Item_RightUp">
+                <DockPanel>
+                    <Grid Margin="0,0,8,0">
+                        <Image Source="{Binding Icon}" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality" Visibility="{DynamicResource IconVisibility}"/>
+                        <Border Width="20" Height="20" CornerRadius="4" Background="#50808A94" Visibility="{DynamicResource IconMask}"/>
+                    </Grid>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Changed}" Foreground="{DynamicResource GridTextBrush}" Opacity="0.65" FontSize="11.5"
+                               VerticalAlignment="Center" Margin="12,0,4,0"/>
+                    <Grid VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" Foreground="{DynamicResource GridTextBrush}" FontSize="12.5" Opacity="{DynamicResource NameOpacity}" TextTrimming="CharacterEllipsis"/>
+                        <Border Height="8" Width="110" CornerRadius="4" HorizontalAlignment="Left" Background="#50808A94" Visibility="{DynamicResource NameMask}"/>
+                    </Grid>
+                </DockPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <Trigger SourceName="Cell" Property="IsMouseOver" Value="True"><Setter TargetName="Cell" Property="Background" Value="#30808A94"/></Trigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </Window.Resources>
 
     <Border x:Name="Frame" BorderThickness="1"
             Background="{DynamicResource GridBackgroundBrush}" BorderBrush="{DynamicResource GridBorderBrush}">
@@ -31,7 +81,7 @@
                     <!-- Folder navigation -->
                     <DockPanel x:Name="FolderBar" DockPanel.Dock="Top" Margin="4,4,8,0" Visibility="Collapsed">
                         <Button x:Name="UpButton" Style="{StaticResource IconButton}" Content="&#xE74A;" ToolTip="Up one folder" Click="Up_Click"/>
-                        <TextBox x:Name="FilterBox" DockPanel.Dock="Right" Width="96" Padding="4,1" FontSize="11.5" ToolTip="Filter by name"
+                        <TextBox x:Name="FilterBox" DockPanel.Dock="Right" Width="96" Padding="4,1" FontSize="11.5" ToolTip="Search this folder and its subfolders"
                                  Background="#20808A94" BorderBrush="#40808A94" Foreground="{DynamicResource GridTextBrush}"
                                  CaretBrush="{DynamicResource GridTextBrush}"
                                  PreviewMouseLeftButtonDown="FilterBox_MouseDown" TextChanged="FilterBox_TextChanged"/>
@@ -45,32 +95,7 @@
                         <TextBlock x:Name="Hint" Foreground="{DynamicResource GridTextBrush}" Opacity="0.65" FontSize="12" Margin="12"
                                    TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4,4,0,4">
-                            <ItemsControl x:Name="ItemList" Background="Transparent">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border x:Name="Cell" Width="{DynamicResource ItemWidth}" CornerRadius="5" Padding="3,6" Margin="1"
-                                                Background="Transparent" Opacity="{Binding Opacity}" ToolTip="{Binding Name}"
-                                                ToolTipService.InitialShowDelay="900"
-                                                MouseLeftButtonDown="Item_LeftDown" MouseMove="Item_Move" MouseRightButtonUp="Item_RightUp">
-                                            <StackPanel>
-                                                <Image Source="{Binding Icon}" Width="{DynamicResource ItemIconSize}" Height="{DynamicResource ItemIconSize}"
-                                                       RenderOptions.BitmapScalingMode="HighQuality"/>
-                                                <TextBlock Text="{Binding Name}" Foreground="{DynamicResource GridTextBrush}" FontSize="11.5" Margin="0,4,0,0"
-                                                           Visibility="{DynamicResource NameVisibility}"
-                                                           TextAlignment="Center" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="31"/>
-                                            </StackPanel>
-                                        </Border>
-                                        <DataTemplate.Triggers>
-                                            <Trigger SourceName="Cell" Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Cell" Property="Background" Value="#30808A94"/>
-                                            </Trigger>
-                                        </DataTemplate.Triggers>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                            <ItemsControl x:Name="ItemList" Background="Transparent"/>
                         </ScrollViewer>
                     </Grid>
                 </DockPanel>
