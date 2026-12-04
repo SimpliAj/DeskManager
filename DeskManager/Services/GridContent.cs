@@ -24,6 +24,11 @@ public static class GridContent
     /// Stands in place of a folder for the grid with the newest files.
     public const string Recent = "recent:";
 
+    /// The same for the grid with the sessions of AI assistants.
+    public const string Sessions = "sessions:";
+
+    public static bool IsRealFolder(string? folder) => folder != null && folder != Recent && folder != Sessions;
+
     private static readonly string[] Unfinished = [".crdownload", ".part", ".partial", ".download", ".tmp"];
 
     public static List<string> ListRecent(IEnumerable<string> folders, string filter, int max) =>

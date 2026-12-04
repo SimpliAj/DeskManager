@@ -86,6 +86,8 @@
                         <HeaderedContentControl Header="Installed games" Tag="A grid with your games from Steam, Epic, EA, GOG, Ubisoft, Xbox and more. It updates itself."><CheckBox x:Name="InstalledGames" Click="InstalledGames_Click"/></HeaderedContentControl>
                         <HeaderedContentControl Header="Recent files" Tag="A grid with the newest files from Downloads, Documents, Pictures and Videos."><CheckBox x:Name="RecentFiles" Click="RecentFiles_Click"/></HeaderedContentControl>
                         <HeaderedContentControl Header="Screenshots" Tag="A grid with your screenshots, newest first."><CheckBox x:Name="Screenshots" Click="Screenshots_Click"/></HeaderedContentControl>
+                        <HeaderedContentControl Header="AI sessions" Tag="Continue your Claude Code and Codex sessions from the desktop."><CheckBox x:Name="Sessions" Click="Sessions_Click"/></HeaderedContentControl>
+                        <HeaderedContentControl Header="Claude usage limits" Tag="Shown below the AI sessions. This adds a step to the status line in Claude Code's settings; your own status line stays."><CheckBox x:Name="ClaudeLimits" Click="ClaudeLimits_Click"/></HeaderedContentControl>
                     </HeaderedItemsControl>
                     <HeaderedItemsControl Header="How grids behave">
                         <HeaderedContentControl Header="Open with a single click"><CheckBox x:Name="SingleClick" Click="Behavior_Click"/></HeaderedContentControl>

@@ -91,6 +91,35 @@
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
 
+                    <!-- Limits and tokens below the AI sessions -->
+                    <StackPanel x:Name="UsagePanel" DockPanel.Dock="Bottom" Margin="13,6,13,9" Visibility="Collapsed" TextElement.FontSize="11.5"
+                                TextElement.Foreground="{DynamicResource GridTextBrush}">
+                        <ItemsControl x:Name="Limits">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1" Margin="-6,0"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="6,0,6,6">
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Until}" Opacity="0.65"/>
+                                            <TextBlock Text="{Binding Used}" TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+                                        <ProgressBar Value="{Binding Percent, Mode=OneWay}" Height="4" Margin="0,4,0,0" Foreground="{DynamicResource GridTextBrush}">
+                                            <ProgressBar.Template>
+                                                <ControlTemplate TargetType="ProgressBar">
+                                                    <Grid x:Name="PART_Track">
+                                                        <Border CornerRadius="2" Background="#50808A94"/>
+                                                        <Border x:Name="PART_Indicator" CornerRadius="2" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"/>
+                                                    </Grid>
+                                                </ControlTemplate>
+                                            </ProgressBar.Template>
+                                        </ProgressBar>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="TokensToday" Opacity="0.65" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+
                     <Grid>
                         <TextBlock x:Name="Hint" Foreground="{DynamicResource GridTextBrush}" Opacity="0.65" FontSize="12" Margin="12"
                                    TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" VerticalAlignment="Center"/>

@@ -287,6 +287,8 @@ public partial class SettingsWindow : Window
     {
         InstalledGames.IsChecked = _manager.GamesGrid != null;
         RecentFiles.IsChecked = _manager.ShowsFolder(GridContent.Recent);
+        Sessions.IsChecked = _manager.ShowsFolder(GridContent.Sessions);
+        ClaudeLimits.IsChecked = ClaudeUsage.Default.Connected;
         Screenshots.IsChecked = _manager.ShowsFolder(Helpers.Win32Helper.ScreenshotFolder);
         var files = _manager.DesktopFiles();
         int count = files.Where(f => _manager.Config.Categories.GetValueOrDefault(f.Key) != "-").Sum(f => f.Count());
@@ -356,6 +358,15 @@ public partial class SettingsWindow : Window
     }
 
     private void InstalledGames_Click(object sender, RoutedEventArgs e) => _manager.ShowGames(InstalledGames.IsChecked == true);
+
+    private void Sessions_Click(object sender, RoutedEventArgs e) =>
+        _manager.ShowFolder(GridContent.Sessions, "AI sessions", Sessions.IsChecked == true);
+
+    private void ClaudeLimits_Click(object sender, RoutedEventArgs e)
+    {
+        if (ClaudeUsage.Default.Connect(ClaudeLimits.IsChecked == true) is { } error) _manager.Notify(error);
+        ClaudeLimits.IsChecked = ClaudeUsage.Default.Connected;
+    }
 
     private void RecentFiles_Click(object sender, RoutedEventArgs e) =>
         _manager.ShowFolder(GridContent.Recent, "Recent files", RecentFiles.IsChecked == true);

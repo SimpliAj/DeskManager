@@ -461,6 +461,16 @@ public class GridManager
         Launch(item.Path);
     }
 
+    /// Shows the terminal of an open session, or continues the session in a new one.
+    public void OpenSession(AiSession session)
+    {
+        if (session.Pid != 0)
+        {
+            if (!Win32Helper.ShowTerminal(session.Pid)) Notify("This session is already open in another window.");
+        }
+        else if (SessionFinder.Start(session) is { } error) Notify(error);
+    }
+
     public void Launch(string path)
     {
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) ?? "" }); }
@@ -545,7 +555,7 @@ public class GridManager
             foreach (var grid in ActiveSpace.Grids.Where(g => g.FolderPath == folder).ToList()) DeleteGrid(grid);
         if (!show || ShowsFolder(folder)) return;
         var spot = FreeSpot(new Size(348, 272));
-        ActiveSpace.Grids.Add(new GridData { Title = title, X = spot.X, Y = spot.Y, Width = 340, Height = 260, Sort = SortMode.Newest, FolderPath = folder });
+        ActiveSpace.Grids.Add(new GridData { Title = title, X = spot.X, Y = spot.Y, Width = 340, Height = 260, Sort = SortMode.Newest, FolderPath = folder, ListView = folder == GridContent.Sessions });
         SyncWindows();
     }
 

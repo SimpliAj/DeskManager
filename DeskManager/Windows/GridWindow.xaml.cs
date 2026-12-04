@@ -19,11 +19,17 @@ namespace DeskManager.Windows;
 public class GridItem(IconItemData data, string name, string? tip = null) : INotifyPropertyChanged
 {
     private ImageSource? _icon;
+    private AiSession? _session;
 
     public IconItemData Data => data;
+    public AiSession? Session
+    {
+        get => _session;
+        set { _session = value; PropertyChanged?.Invoke(this, new(nameof(Changed))); PropertyChanged?.Invoke(this, new(nameof(Tip))); }
+    }
     public string Name => name;
-    public string Tip => tip ?? name;
-    public string Changed => ItemStorage.Exists(data.Path) ? File.GetLastWriteTime(data.Path).ToString("yyyy-MM-dd") : "";
+    public string Tip => _session is not { Tokens: > 0, Id: not "" } ? tip ?? name : $"{tip}\n{ClaudeUsage.Short(_session.Tokens)} tokens written";
+    public string Changed => _session != null ? _session.Status : ItemStorage.Exists(data.Path) ? File.GetLastWriteTime(data.Path).ToString("yyyy-MM-dd") : "";
     public double Opacity { get; } = ItemStorage.Exists(data.Path) ? 1 : 0.35;
     public ImageSource? Icon
     {
@@ -46,6 +52,7 @@ public partial class GridWindow : Window
     private readonly ObservableCollection<GridItem> _items = [];
     private readonly DispatcherTimer _hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
     private readonly DispatcherTimer _folderTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    private readonly DispatcherTimer _sessionTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     private CancellationTokenSource _iconLoad = new();
     private readonly List<FileSystemWatcher> _watchers = [];
     private string? _watched;
@@ -77,6 +84,7 @@ public partial class GridWindow : Window
 
         _hoverTimer.Tick += (_, _) => FollowCursor();
         _folderTimer.Tick += (_, _) => { _folderTimer.Stop(); ShowItems(); };
+        _sessionTimer.Tick += (_, _) => UpdateSessions();
         SourceInitialized += (_, _) =>
         {
             Win32Helper.MakeToolWindow(Hwnd);
@@ -88,7 +96,7 @@ public partial class GridWindow : Window
             Select(root);
             ApplyLayer();
         };
-        Closed += (_, _) => { _hoverTimer.Stop(); _folderTimer.Stop(); _iconLoad.Cancel(); _watchers.ForEach(w => w.Dispose()); };
+        Closed += (_, _) => { _hoverTimer.Stop(); _folderTimer.Stop(); _sessionTimer.Stop(); _iconLoad.Cancel(); _watchers.ForEach(w => w.Dispose()); };
     }
 
     // ─── Position and layer ─────────────────────────────────────────────────
@@ -637,7 +645,7 @@ public partial class GridWindow : Window
         else
         {
             menu.Add("Search…", SearchFolder, "");
-            if (grid.FolderPath != GridContent.Recent)
+            if (GridContent.IsRealFolder(grid.FolderPath))
             {
                 var sort = menu.Add("Sort by", glyph: "\uE8CB");
                 sort.Add("Name", () => Change(() => grid.Sort = SortMode.Name), isChecked: grid.Sort != SortMode.Newest);
@@ -723,7 +731,49 @@ public partial class GridWindow : Window
             if (_items.Count == 0) Hint.Text = "Drop files here";
             LoadIcons();
         }
+        else if (_folder == GridContent.Sessions) ShowSessions(FilterBox.Text.Trim(), _iconLoad.Token);
         else ShowFolder(_folder, FilterBox.Text.Trim(), _iconLoad.Token);
+        _sessionTimer.IsEnabled = _folder == GridContent.Sessions;
+        if (_folder != GridContent.Sessions) UsagePanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowUsage(List<AiSession> sessions, List<UsageLimit> limits)
+    {
+        long today = sessions.Sum(s => s.TokensToday);
+        Limits.ItemsSource = limits;
+        TokensToday.Text = $"Claude wrote {ClaudeUsage.Short(today)} tokens today";
+        UsagePanel.Visibility = limits.Count > 0 || today > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static (List<AiSession> Sessions, List<UsageLimit> Limits) FindSessions() => (SessionFinder.Find(), ClaudeUsage.Default.Limits(DateTime.Now));
+
+    private async void ShowSessions(string search, CancellationToken cancel)
+    {
+        UpButton.IsEnabled = false;
+        FolderName.Text = "AI sessions";
+        var (sessions, limits) = await Task.Run(FindSessions);
+        if (cancel.IsCancellationRequested) return;
+        ShowUsage(sessions, limits);
+
+        if (search == "" && sessions.Count > 0) AddSession(sessions[0] with { Id = "", Title = "New session", Status = "", Pid = 0 }, "\uE710");
+        foreach (var session in sessions.Where(s => s.Title.Contains(search, StringComparison.CurrentCultureIgnoreCase))) AddSession(session, null);
+        Hint.Text = _items.Count > 0 ? "" : search == "" ? "Sessions of Claude Code and Codex show up here" : "No matching sessions";
+        LoadIcons();
+    }
+
+    private void AddSession(AiSession session, string? icon) =>
+        _items.Add(new GridItem(new IconItemData { Path = SessionFinder.ProgramPath(session.Program) ?? session.Folder, Icon = icon }, session.Title, $"{session.Title}\n{session.Folder}") { Session = session });
+
+    private async void UpdateSessions()
+    {
+        if (FilterBox.Text != "" || _menuOpen || !IsVisible) return;
+        var (sessions, limits) = await Task.Run(FindSessions);
+        if (_folder != GridContent.Sessions || FilterBox.Text != "" || _menuOpen) return;
+        ShowUsage(sessions, limits);
+
+        var shown = _items.Where(i => i.Session?.Id is { Length: > 0 }).ToList();
+        if (!shown.Select(i => (i.Session!.Id, i.Name)).SequenceEqual(sessions.Select(s => (s.Id, s.Title)))) ShowItems();
+        else for (int i = 0; i < shown.Count; i++) shown[i].Session = sessions[i];
     }
 
     private async void ShowFolder(string folder, string search, CancellationToken cancel)
@@ -843,7 +893,8 @@ public partial class GridWindow : Window
 
     private void OpenItem(GridItem item)
     {
-        if (_folder != null && Directory.Exists(item.Data.Path)) Navigate(item.Data.Path);
+        if (item.Session != null) _manager.OpenSession(item.Session);
+        else if (_folder != null && Directory.Exists(item.Data.Path)) Navigate(item.Data.Path);
         else _manager.Open(item.Data);
     }
 
@@ -865,7 +916,12 @@ public partial class GridWindow : Window
         var item = ItemOf(sender);
         var menu = new ContextMenu();
         menu.Add("Open", () => OpenItem(item), "\uE8E5");
-        if (_folder != null || item.Data.OriginalPath == null)
+        if (item.Session is { } session)
+        {
+            menu.Add("New session in this folder", () => _manager.OpenSession(session with { Id = "", Pid = 0 }), "\uE710");
+            menu.Add("Open folder", () => _manager.Launch(session.Folder), "\uE8B7");
+        }
+        else if (_folder != null || item.Data.OriginalPath == null)
             menu.Add("Show in Explorer", () => Process.Start("explorer.exe", $"/select,\"{item.Data.Path}\""), "\uE8B7");
         if (_folder == null)
         {
@@ -911,7 +967,7 @@ public partial class GridWindow : Window
     private void Item_Move(object sender, MouseEventArgs e)
     {
         // Only a drag that began on an icon counts. While a grid is moved, the cursor can end up over icons with the button down.
-        if (e.LeftButton != MouseButtonState.Pressed || _pressedItem is not { } item || (e.GetPosition(this) - _pressedAt).Length < 6) return;
+        if (e.LeftButton != MouseButtonState.Pressed || _pressedItem is not { Session: null } item || (e.GetPosition(this) - _pressedAt).Length < 6) return;
         var source = _active;
 
         // Files that were never moved here must not be moved away from their folder either.
@@ -944,7 +1000,7 @@ public partial class GridWindow : Window
     {
         e.Handled = true;
         e.Effects = DragDropEffects.None;
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop) || DropTarget(e).Folder == GridContent.Recent) return;
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop) || DropTarget(e).Folder is GridContent.Recent or GridContent.Sessions) return;
 
         if (Docked != GridEdge.None && Root.Collapsed) SetCollapsed(false, pinned: false);
         if (DropTarget(e).Folder != null) e.Effects = WillCopy(e) ? DragDropEffects.Copy : DragDropEffects.Move;
@@ -957,7 +1013,7 @@ public partial class GridWindow : Window
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
 
         var (grid, folder) = DropTarget(e);
-        if (folder == GridContent.Recent) return;
+        if (folder is GridContent.Recent or GridContent.Sessions) return;
         if (folder != null)
         {
             bool copy = WillCopy(e);

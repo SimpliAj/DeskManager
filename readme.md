@@ -12,6 +12,7 @@
 - **Organize now:** sorts everything on your desktop into grids by type, with undo. Auto mode keeps sorting new files
 - **Installed games:** a grid with your games from Steam, Epic, Xbox and other launchers. It's there from the start, updates itself and can sort by play time
 - **Recent files and Screenshots:** grids that always show the newest ones
+- **AI sessions:** continue your Claude Code and Codex sessions from the desktop, and see your Claude usage limits and when they reset
 - **Docking:** drag a grid to any screen edge and it folds into a slim bar that opens when you point at it. Click its arrow to keep it open, double-click for all grids
 - **Tabs:** drop one grid's title bar on another to combine them, drag the tabs into any order and give them a color or an icon
 - **Search:** Ctrl + Alt + F finds anything in your grids

@@ -89,6 +89,23 @@ public static class Win32Helper
         if (attached) AttachThreadInput(own, active, false);
     }
 
+    /// Brings the window of a console program to the front, also if it's a tab in Windows Terminal.
+    public static bool ShowTerminal(int pid)
+    {
+        if (!AttachConsole(pid)) return false;
+        var window = GetAncestor(GetConsoleWindow(), 3); // the terminal owns the hidden console window
+        FreeConsole();
+        if (window == IntPtr.Zero || !IsWindowVisible(window)) return false;
+        if (IsIconic(window)) ShowWindow(window, 9);
+        Focus(window);
+        return true;
+    }
+
+    [DllImport("kernel32.dll")] private static extern bool AttachConsole(int pid);
+    [DllImport("kernel32.dll")] private static extern bool FreeConsole();
+    [DllImport("kernel32.dll")] private static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+
     public static void SetLayer(IntPtr hwnd, IntPtr after) =>
         SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
