@@ -14,6 +14,9 @@ public class AppConfig
     public bool PrivacyTitles { get; set; }
     public bool PrivacyDesktop { get; set; } = true;
 
+    /// Where the Recycle Bin was before it was hidden. Windows forgets it.
+    public int[]? RecycleBinAt { get; set; }
+
     public bool SingleClick { get; set; }
 
     /// Docked grids open with a click instead of when the cursor is over them.
@@ -79,8 +82,16 @@ public class GridData
 
     public List<string> ChildGridIds { get; set; } = [];
     public string? ParentGridId { get; set; }
+    /// Where the grid that owns the window stands among its own tabs.
+    public int TabIndex { get; set; }
 
     public string? Color { get; set; }
+
+    /// Symbol or picture file shown instead of the title. "" = show the title.
+    public string Symbol { get; set; } = "";
+
+    /// Set on the grid that shows installed games: the games the person removed from it.
+    public List<string>? HiddenGames { get; set; }
 
     /// null = same as all grids, "" = no tint, otherwise a hex color.
     public string? IconTint { get; set; }
@@ -107,6 +118,18 @@ public class IconItemData
 
     /// Where the file returns to. null = the item only points at a file that was never moved.
     public string? OriginalPath { get; set; }
+
+    /// Picture or program the icon comes from. null = the file's own icon.
+    public string? Icon { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string IconSource => Icon != null && (Icon.Length == 1 || System.IO.File.Exists(Icon.Split('|')[0])) ? Icon : Path;
+
+    /// Set for games that were found automatically, e.g. "steam:322330".
+    public string? Game { get; set; }
+
+    /// Time played, for games.
+    public int Minutes { get; set; }
 
     public int Opened { get; set; }
     public DateTime? LastOpened { get; set; }

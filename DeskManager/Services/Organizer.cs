@@ -56,8 +56,8 @@ public static class Organizer
         var byName = items.OrderBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase);
         return (mode switch
         {
-            SortMode.MostUsed     => byName.OrderByDescending(i => i.Opened),
-            SortMode.LeastUsed    => byName.OrderBy(i => i.Opened),
+            SortMode.MostUsed     => byName.OrderByDescending(i => i.Minutes).ThenByDescending(i => i.Opened),
+            SortMode.LeastUsed    => byName.OrderBy(i => i.Minutes).ThenBy(i => i.Opened),
             SortMode.RecentlyUsed => byName.OrderByDescending(i => i.LastOpened),
             SortMode.Newest       => byName.OrderByDescending(i => File.GetCreationTimeUtc(i.Path)),
             SortMode.Type         => byName.OrderBy(i => Path.GetExtension(i.Path), StringComparer.OrdinalIgnoreCase),

@@ -70,6 +70,7 @@ public static class Win32Helper
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int max);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? cls, string? title);
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
@@ -114,14 +115,70 @@ public static class Win32Helper
         return false;
     }
 
-    public static void ShowDesktopIcons(bool show)
+    private static IntPtr DesktopView()
     {
         var view = FindWindowEx(FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null), IntPtr.Zero, "SHELLDLL_DefView", null);
         for (var w = IntPtr.Zero; view == IntPtr.Zero && (w = FindWindowEx(IntPtr.Zero, w, "WorkerW", null)) != IntPtr.Zero;)
             view = FindWindowEx(w, IntPtr.Zero, "SHELLDLL_DefView", null);
+        return view;
+    }
+
+    public static void ShowDesktopIcons(bool show)
+    {
+        var view = DesktopView();
         if (view == IntPtr.Zero) return;
 
         var icons = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
         if (icons != IntPtr.Zero) ShowWindow(icons, show ? 5 : 0);
     }
+
+    public static string ScreenshotFolder => KnownFolder("b7bede81-df94-4682-a7d8-57a52620b86f");
+
+    /// Where new files usually end up.
+    public static string[] RecentFolders =>
+    [
+        KnownFolder("374de290-123f-4565-9164-39c4925e467b"), // Downloads
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+        Environment.GetFolderPath(Environment.SpecialFolder.MyVideos)
+    ];
+
+    private static string KnownFolder(string id)
+    {
+        int result = SHGetKnownFolderPath(new Guid(id), 0, IntPtr.Zero, out var path);
+        try { return result == 0 ? Marshal.PtrToStringUni(path)! : ""; }
+        finally { Marshal.FreeCoTaskMem(path); }
+    }
+
+    [DllImport("shell32.dll")]
+    private static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
+
+    /// Full paths of all running programs.
+    public static List<string> RunningPrograms()
+    {
+        var paths = new List<string>();
+        foreach (var process in System.Diagnostics.Process.GetProcesses())
+        {
+            using (process)
+            {
+                var handle = OpenProcess(0x1000, false, process.Id); // allowed for protected games too
+                if (handle == IntPtr.Zero) continue;
+                var path = new System.Text.StringBuilder(1024);
+                int length = path.Capacity;
+                if (QueryFullProcessImageName(handle, 0, path, ref length)) paths.Add(path.ToString());
+                CloseHandle(handle);
+            }
+        }
+        return paths;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr OpenProcess(int access, bool inherit, int id);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder path, ref int length);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    public static void RefreshDesktop() => PostMessage(DesktopView(), 0x111, 0x7103, 0);
 }

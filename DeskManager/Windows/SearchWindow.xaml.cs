@@ -33,7 +33,7 @@ public partial class SearchWindow : Window
         var found = _all.Where(r => r.Item.Name.Contains(Box.Text.Trim(), StringComparison.CurrentCultureIgnoreCase))
             .OrderByDescending(r => r.Item.Name.StartsWith(Box.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)).Take(8).ToList();
         foreach (var r in found.Where(r => r.Item.Icon == null))
-            IconHelper.Load(r.Item.Data.Path, 56, "", 0, CancellationToken.None, icon => r.Item.Icon = icon);
+            IconHelper.Load(r.Item.Data.IconSource, 56, "", 0, CancellationToken.None, icon => r.Item.Icon = icon);
         Results.ItemsSource = found;
         Results.SelectedIndex = 0;
     }

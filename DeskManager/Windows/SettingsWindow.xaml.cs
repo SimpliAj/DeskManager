@@ -41,6 +41,7 @@ public partial class SettingsWindow : Window
         ClickToOpen.IsChecked = manager.Config.ClickToOpen;
         FolderHome.IsChecked = manager.Config.FolderHome;
         ShowPrivacy();
+        ShowRecycleBin();
         LookForUpdates.IsChecked = manager.Config.CheckForUpdates;
         InstallUpdates.IsChecked = manager.Config.InstallUpdates;
         AutoMode.IsChecked = manager.Config.AutoOrganize;
@@ -54,7 +55,8 @@ public partial class SettingsWindow : Window
         ShowOrganize();
         manager.SpacesChanged += ShowSpaces;
         manager.PrivacyChanged += ShowPrivacy;
-        Closed += (_, _) => { manager.SpacesChanged -= ShowSpaces; manager.PrivacyChanged -= ShowPrivacy; };
+        manager.RecycleBinChanged += ShowRecycleBin;
+        Closed += (_, _) => { manager.SpacesChanged -= ShowSpaces; manager.PrivacyChanged -= ShowPrivacy; manager.RecycleBinChanged -= ShowRecycleBin; };
         NavAppearance.IsChecked = true;
     }
 
@@ -185,7 +187,7 @@ public partial class SettingsWindow : Window
         {
             var image = new Image { Width = Theme.IconSize, Height = Theme.IconSize, Margin = new(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
             PreviewItems.Children.Add(image);
-            IconHelper.Load(item.Path, 64, Theme.IconTint, Theme.TintStrength, _iconLoad.Token, icon => image.Source = icon);
+            IconHelper.Load(item.IconSource, 64, Theme.IconTint, Theme.TintStrength, _iconLoad.Token, icon => image.Source = icon);
         }
     }
 
@@ -215,6 +217,9 @@ public partial class SettingsWindow : Window
 
     private void ShowOrganize()
     {
+        InstalledGames.IsChecked = _manager.GamesGrid != null;
+        RecentFiles.IsChecked = _manager.ShowsFolder(GridContent.Recent);
+        Screenshots.IsChecked = _manager.ShowsFolder(Helpers.Win32Helper.ScreenshotFolder);
         var files = _manager.DesktopFiles();
         int count = files.Where(f => _manager.Config.Categories.GetValueOrDefault(f.Key) != "-").Sum(f => f.Count());
         OrganizeTitle.Text = count switch { 0 => "Your desktop is tidy", 1 => "1 file on your desktop", _ => $"{count} files on your desktop" };
@@ -281,6 +286,14 @@ public partial class SettingsWindow : Window
         _manager.Config.AutoOrganize = AutoMode.IsChecked == true;
         _manager.SaveSoon();
     }
+
+    private void InstalledGames_Click(object sender, RoutedEventArgs e) => _manager.ShowGames(InstalledGames.IsChecked == true);
+
+    private void RecentFiles_Click(object sender, RoutedEventArgs e) =>
+        _manager.ShowFolder(GridContent.Recent, "Recent files", RecentFiles.IsChecked == true);
+
+    private void Screenshots_Click(object sender, RoutedEventArgs e) =>
+        _manager.ShowFolder(Helpers.Win32Helper.ScreenshotFolder, "Screenshots", Screenshots.IsChecked == true);
 
     private void SaveLayout_Click(object sender, RoutedEventArgs e)
     {
@@ -435,6 +448,10 @@ public partial class SettingsWindow : Window
         _manager.Config.NotificationsEnabled = Notifications.IsChecked == true;
         _manager.SaveSoon();
     }
+
+    private void ShowRecycleBin() => RecycleBin.IsChecked = Helpers.RecycleBin.Shown;
+
+    private void RecycleBin_Click(object sender, RoutedEventArgs e) => _manager.ShowRecycleBin(RecycleBin.IsChecked == true);
 
     private void Lock_Click(object sender, RoutedEventArgs e)
     {

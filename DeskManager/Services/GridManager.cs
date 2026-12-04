@@ -22,6 +22,7 @@ public class GridManager
     private readonly LayoutStore _layouts;
     private readonly Dictionary<string, (string Label, string Default, Action Run)> _actions;
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private readonly DispatcherTimer _gamesTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly Win32Helper.WinEventProc _onForeground; // kept alive for the native hook
     private IntPtr _foregroundHook;
     private HwndSource? _bottomMarker;
@@ -52,6 +53,7 @@ public class GridManager
         _configs = new ConfigManager(dataDir);
         _storage = new ItemStorage(Path.Combine(dataDir, "Items"), desktops);
         _saveTimer.Tick += (_, _) => Save();
+        _gamesTimer.Tick += (_, _) => UpdateGames();
         _onForeground = (_, _, _, _, _, _, _) => UpdateLayer();
         _desktops = desktops;
         _layouts = new LayoutStore(Path.Combine(dataDir, "Layouts"));
@@ -70,6 +72,7 @@ public class GridManager
             ["roll"]   = ("Roll up or open all grids", "", ToggleRollUp),
             ["space"]  = ("Next space", "", NextSpace),
             ["privacy"] = ("Turn privacy mode on or off", "", () => SetPrivacy(!Config.Privacy)),
+            ["bin"]    = ("Hide or show the Recycle Bin", "Ctrl+Alt+Shift+B", () => ShowRecycleBin(!RecycleBin.Shown)),
             ["grid"]   = ("New grid", "", () => CreateGrid()),
         };
     }
@@ -108,6 +111,9 @@ public class GridManager
             if (e.Category == Microsoft.Win32.UserPreferenceCategory.General && Config.Theme.MatchWindows)
                 Application.Current?.Dispatcher.BeginInvoke(ApplyTheme);
         };
+
+        UpdateGames();
+        _gamesTimer.Start();
 
         RegisterHotkeys();
         ComponentDispatcher.ThreadPreprocessMessage += (ref MSG msg, ref bool handled) =>
@@ -306,6 +312,29 @@ public class GridManager
         SaveSoon();
     }
 
+    public event Action? RecycleBinChanged;
+
+    public async void ShowRecycleBin(bool show)
+    {
+        if (!show && RecycleBin.GetPosition() is { } at)
+        {
+            Config.RecycleBinAt = [at.X, at.Y];
+            SaveSoon();
+        }
+        RecycleBin.Shown = show;
+        RecycleBinChanged?.Invoke();
+
+        // Windows takes a moment to add the icon.
+        for (int i = 0; show && Config.RecycleBinAt is [var x, var y] && i < 30; i++)
+        {
+            await Task.Delay(100);
+            if (!RecycleBin.Shown) return;
+            if (RecycleBin.GetPosition() == null) continue;
+            RecycleBin.SetPosition(new(x, y));
+            return;
+        }
+    }
+
     public void ToggleAll()
     {
         bool show = !GridsVisible;
@@ -446,6 +475,7 @@ public class GridManager
         }
         if (item.OriginalPath != null) _returned.Add(item.OriginalPath);
         grid.Items.Remove(item);
+        if (item.Game != null) GamesGrid?.HiddenGames!.Add(item.Game);
         SaveSoon();
         return true;
     }
@@ -480,6 +510,42 @@ public class GridManager
             return;
         }
     });
+
+    // ─── Games ──────────────────────────────────────────────────────────────
+
+    public GridData? GamesGrid => ActiveSpace.Grids.FirstOrDefault(g => g.HiddenGames != null);
+
+    public void ShowGames(bool show)
+    {
+        if (!show && GamesGrid is { } grid) DeleteGrid(grid);
+        if (!show || GamesGrid != null) return;
+        var spot = FreeSpot(new Size(348, 272));
+        ActiveSpace.Grids.Add(new GridData { Title = "Installed games", X = spot.X, Y = spot.Y, Width = 340, Height = 260, Sort = SortMode.Name, HiddenGames = [] });
+        SyncWindows();
+        UpdateGames();
+    }
+
+    public bool ShowsFolder(string folder) => ActiveSpace.Grids.Any(g => g.FolderPath == folder);
+
+    public void ShowFolder(string folder, string title, bool show)
+    {
+        if (!show)
+            foreach (var grid in ActiveSpace.Grids.Where(g => g.FolderPath == folder).ToList()) DeleteGrid(grid);
+        if (!show || ShowsFolder(folder)) return;
+        var spot = FreeSpot(new Size(348, 272));
+        ActiveSpace.Grids.Add(new GridData { Title = title, X = spot.X, Y = spot.Y, Width = 340, Height = 260, Sort = SortMode.Newest, FolderPath = folder });
+        SyncWindows();
+    }
+
+    private async void UpdateGames()
+    {
+        if (GamesGrid == null) return;
+        var (found, running) = await Task.Run(() => (GameFinder.Find(), Win32Helper.RunningPrograms()));
+        if (_closed) return;
+        bool changed = GameFinder.Update(ActiveSpace, found, game => Shortcut.Create(game, Path.Combine(DataDir, "Games", game.Id.Split(':')[0])));
+        bool played = GameFinder.UpdatePlayTime(ActiveSpace, found, running);
+        if (changed || played) SyncWindows();
+    }
 
     // ─── Organize ───────────────────────────────────────────────────────────
 

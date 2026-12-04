@@ -193,6 +193,34 @@ public class GridTabsTests
     }
 
     [Fact]
+    public void Tabs_can_be_put_in_any_order()
+    {
+        GridTabs.Group(_space, _a, _b);
+        GridTabs.Group(_space, _a, _c);
+        GridTabs.Move(_space, _a, _a, 2);
+        Assert.Equal("bca", Ids(_a));
+        GridTabs.Move(_space, _a, _c, 0);
+        Assert.Equal("cba", Ids(_a));
+        GridTabs.Move(_space, _a, _a, 1);
+        Assert.Equal("cab", Ids(_a));
+    }
+
+    [Fact]
+    public void Order_of_the_tabs_survives_removing_one()
+    {
+        GridTabs.Group(_space, _a, _b);
+        GridTabs.Group(_space, _a, _c);
+        GridTabs.Move(_space, _a, _a, 1);
+        GridTabs.Detach(_space, _b);
+        Assert.Equal("ac", Ids(_a));
+        GridTabs.Move(_space, _a, _a, 1);
+        GridTabs.Detach(_space, _a);
+        Assert.Equal("c", Ids(_c));
+        GridTabs.Group(_space, _a, _b);
+        Assert.Equal("ab", Ids(_a));
+    }
+
+    [Fact]
     public void Detached_tab_becomes_its_own_grid()
     {
         GridTabs.Group(_space, _a, _b);
@@ -286,5 +314,39 @@ public class GridContentTests : TempDirTest
         byte[] px = [10, 20, 30, 255];
         GridContent.Tint(px, 200, 100, 50, 0);
         Assert.Equal<byte>([10, 20, 30, 255], px);
+    }
+}
+
+public class FitRowsTests
+{
+    [Theory]
+    [InlineData(60, 54)]    // closest row
+    [InlineData(100, 108)]
+    [InlineData(230, 216)]  // space for rows to come
+    [InlineData(10, 54)]
+    public void Height_ends_below_a_row(double wanted, double expected) =>
+        Assert.Equal(expected, GridContent.FitRows([54, 108], wanted, 20));
+
+    [Fact]
+    public void Height_never_gets_too_small() => Assert.Equal(108, GridContent.FitRows([54], 10, 80));
+}
+
+public class RecentFilesTests : TempDirTest
+{
+    [Fact]
+    public void Newest_files_come_first()
+    {
+        string a = Dir("a"), b = Dir("b");
+        foreach (var (dir, name, age) in new[] { (a, "old.txt", 9), (b, "new.txt", 1), (a, "mid.txt", 5), (a, "half.crdownload", 0) })
+        {
+            var file = Write(dir, name);
+            File.SetCreationTimeUtc(file, DateTime.UtcNow.AddDays(-age));
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-age));
+        }
+        string Names(string filter, int max) => string.Join(" ", GridContent.ListRecent([a, b, Path.Combine(Root, "gone")], filter, max).Select(Path.GetFileNameWithoutExtension));
+        Assert.Equal("new mid old", Names("", 9));
+        Assert.Equal("new mid", Names("", 2));
+        Assert.Equal("old", Names("OLD", 9));
+        Assert.Equal("mid old", string.Join(" ", GridContent.ListFolder(a, ".txt", newest: true).Select(Path.GetFileNameWithoutExtension)));
     }
 }

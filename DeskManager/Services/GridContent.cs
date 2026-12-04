@@ -21,8 +21,20 @@ public static class GridContent
         return false;
     }
 
+    /// Stands in place of a folder for the grid with the newest files.
+    public const string Recent = "recent:";
+
+    private static readonly string[] Unfinished = [".crdownload", ".part", ".partial", ".download", ".tmp"];
+
+    public static List<string> ListRecent(IEnumerable<string> folders, string filter, int max) =>
+        folders.Where(Directory.Exists).SelectMany(f => ListFolder(f, filter)).Where(File.Exists)
+            .Where(f => !Unfinished.Contains(Path.GetExtension(f).ToLowerInvariant()))
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(f => Age(new FileInfo(f))).Take(max).ToList();
+
+    private static DateTime Age(FileSystemInfo e) => e.CreationTimeUtc > e.LastWriteTimeUtc ? e.CreationTimeUtc : e.LastWriteTimeUtc;
+
     /// Folders first, then files. Hidden and system entries are left out.
-    public static List<string> ListFolder(string folder, string filter) =>
+    public static List<string> ListFolder(string folder, string filter, bool newest = false) =>
         new DirectoryInfo(folder)
             .EnumerateFileSystemInfos("*", new EnumerationOptions
             {
@@ -31,6 +43,7 @@ public static class GridContent
             })
             .Where(e => e.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase))
             .OrderBy(e => e is FileInfo)
+            .ThenByDescending(e => newest ? Age(e) : default)
             .ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(e => e.FullName).ToList();
 
@@ -65,5 +78,14 @@ public static class GridContent
             bgra[i + 2] = Mix(bgra[i + 2], r * k);
         }
         byte Mix(byte from, double to) => (byte)Math.Round(from + (to - from) * s);
+    }
+
+    /// The closest height that ends below a row. Beyond the last row it goes on in steps of that row.
+    public static double FitRows(List<double> bottoms, double wanted, double min)
+    {
+        var ends = bottoms.Order().ToList();
+        double step = ends.Count > 1 ? ends[^1] - ends[^2] : ends[0];
+        while (ends[^1] < Math.Max(wanted, min)) ends.Add(ends[^1] + step);
+        return ends.Where(e => e >= min).MinBy(e => Math.Abs(e - wanted));
     }
 }

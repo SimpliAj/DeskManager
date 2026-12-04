@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -36,6 +37,9 @@ public static class IconHelper
 
     private static BitmapSource? GetImage(string path, int pixels)
     {
+        if (path.Length == 1) return DrawSymbol(path, pixels);
+        if (path.Split('|') is [var file, var number]) return GetWindowsIcon(file, int.Parse(number), pixels);
+
         var hbitmap = IntPtr.Zero;
         try
         {
@@ -52,6 +56,34 @@ public static class IconHelper
             if (hbitmap != IntPtr.Zero) DeleteObject(hbitmap);
         }
     }
+
+    private static BitmapSource DrawSymbol(string glyph, int pixels)
+    {
+        var text = new FormattedText(glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            new Typeface("Segoe Fluent Icons, Segoe MDL2 Assets"), pixels * 0.56, Brushes.White, 1);
+        var visual = new DrawingVisual();
+        using (var draw = visual.RenderOpen())
+        {
+            draw.DrawRoundedRectangle(ThemeService.Brush("#4C7FD9"), null, new Rect(0, 0, pixels, pixels), pixels * 0.2, pixels * 0.2);
+            draw.DrawText(text, new Point((pixels - text.Width) / 2, (pixels - text.Height) / 2));
+        }
+        var image = new RenderTargetBitmap(pixels, pixels, 96, 96, PixelFormats.Pbgra32);
+        image.Render(visual);
+        return image;
+    }
+
+    private static BitmapSource? GetWindowsIcon(string file, int index, int pixels)
+    {
+        if (PrivateExtractIcons(file, index, pixels, pixels, out var icon, out _, 1, 0) != 1 || icon == IntPtr.Zero) return null;
+        try { return Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions()); }
+        finally { DestroyIcon(icon); }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PrivateExtractIcons(string file, int index, int width, int height, out IntPtr icon, out uint id, uint count, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr icon);
 
     private static BitmapSource Tint(BitmapSource source, Color color, int strength)
     {

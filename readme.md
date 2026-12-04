@@ -10,14 +10,18 @@
 
 - **Grids:** hold Ctrl and drag on the desktop to draw one, then drop files in
 - **Organize now:** sorts everything on your desktop into grids by type, with undo. Auto mode keeps sorting new files
+- **Installed games:** a grid with your games from Steam, Epic, Xbox and other launchers. It updates itself and can sort by play time
+- **Recent files and Screenshots:** grids that always show the newest ones
 - **Docking:** drag a grid to any screen edge and it folds into a slim bar that opens when you point at it
-- **Tabs:** drop one grid's title bar on another to combine them, each with its own label color
+- **Tabs:** drop one grid's title bar on another to combine them, drag the tabs into any order and give them a color or an icon
 - **Search:** Ctrl + Alt + F finds anything in your grids
 - **Peek:** Ctrl + Alt + Space brings all grids in front of your windows
 - **Folder grids:** show any folder on the desktop, search its subfolders and drop files in to move them there
 - **Privacy mode:** hides names and icons until you point at a grid
 - **Icons or list:** show a grid as icons or as a list
 - **Sorting:** by name, most used, least used, recently used, newest or type
+- **Icons:** change the icon of anything in a grid
+- **Recycle Bin:** hide or show it with a shortcut
 - **Looks:** themes, light or dark to match Windows, your own colors, icon tint, icons without names
 - **Spaces and saved layouts:** separate sets of grids, and arrangements you can return to
 - **Updates:** tells you about new versions, shows what changed and installs them

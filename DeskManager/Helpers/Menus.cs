@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -35,6 +37,42 @@ public static class Menus
     /// to stay open and to close on the next click elsewhere, so it gets its own invisible one.
     public static void Open(this ContextMenu menu)
     {
+        var host = OpenHost();
+        host.Deactivated += (_, _) => menu.IsOpen = false;
+
+        menu.PlacementTarget = host;
+        menu.Placement = PlacementMode.MousePoint;
+        menu.Closed += (_, _) => host.Close();
+        menu.IsOpen = true;
+    }
+
+    /// File dialogs close together with the window they belong to, so they can't use the one of the menu.
+    public static bool Open(this Microsoft.Win32.CommonDialog dialog)
+    {
+        var host = OpenHost();
+        try { return dialog.ShowDialog(host) == true; }
+        finally { host.Close(); }
+    }
+
+    /// The icon list of Windows. Returns "file|number".
+    public static string? PickWindowsIcon()
+    {
+        var host = OpenHost();
+        try
+        {
+            var file = new StringBuilder(@"%SystemRoot%\System32\imageres.dll", 260);
+            int index = 0;
+            return PickIconDlg(new WindowInteropHelper(host).Handle, file, file.Capacity, ref index) == 0
+                ? null : $"{Environment.ExpandEnvironmentVariables(file.ToString())}|{index}";
+        }
+        finally { host.Close(); }
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int PickIconDlg(IntPtr owner, StringBuilder file, int size, ref int index);
+
+    private static Window OpenHost()
+    {
         var host = new Window
         {
             Title = "DeskManager menu", WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent,
@@ -42,11 +80,6 @@ public static class Menus
         };
         host.Show();
         Win32Helper.Focus(new WindowInteropHelper(host).Handle);
-        host.Deactivated += (_, _) => menu.IsOpen = false;
-
-        menu.PlacementTarget = host;
-        menu.Placement = PlacementMode.MousePoint;
-        menu.Closed += (_, _) => host.Close();
-        menu.IsOpen = true;
+        return host;
     }
 }

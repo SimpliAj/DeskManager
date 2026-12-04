@@ -8,8 +8,21 @@ public static class GridTabs
     public static List<GridData> Roots(SpaceData space) =>
         space.Grids.Where(g => g.ParentGridId == null).ToList();
 
-    public static List<GridData> Tabs(SpaceData space, GridData root) =>
-        [root, .. root.ChildGridIds.Select(id => space.Grids.First(g => g.Id == id))];
+    public static List<GridData> Tabs(SpaceData space, GridData root)
+    {
+        var tabs = root.ChildGridIds.Select(id => space.Grids.First(g => g.Id == id)).ToList();
+        tabs.Insert(Math.Clamp(root.TabIndex, 0, tabs.Count), root);
+        return tabs;
+    }
+
+    public static void Move(SpaceData space, GridData root, GridData tab, int index)
+    {
+        var tabs = Tabs(space, root);
+        tabs.Remove(tab);
+        tabs.Insert(index, tab);
+        root.TabIndex = tabs.IndexOf(root);
+        root.ChildGridIds = tabs.Where(g => g != root).Select(g => g.Id).ToList();
+    }
 
     public static void Group(SpaceData space, GridData target, GridData moved)
     {
@@ -17,6 +30,7 @@ public static class GridTabs
         {
             grid.ParentGridId = target.Id;
             grid.ChildGridIds = [];
+            grid.TabIndex = 0;
             target.ChildGridIds.Add(grid.Id);
         }
     }
@@ -25,7 +39,9 @@ public static class GridTabs
     {
         if (grid.ParentGridId != null)
         {
-            space.Grids.First(g => g.Id == grid.ParentGridId).ChildGridIds.Remove(grid.Id);
+            var root = space.Grids.First(g => g.Id == grid.ParentGridId);
+            if (root.ChildGridIds.IndexOf(grid.Id) < root.TabIndex) root.TabIndex--;
+            root.ChildGridIds.Remove(grid.Id);
             grid.ParentGridId = null;
             Free(grid);
             return;
@@ -42,6 +58,7 @@ public static class GridTabs
         foreach (var g in space.Grids.Where(g => heir.ChildGridIds.Contains(g.Id)))
             g.ParentGridId = heir.Id;
         grid.ChildGridIds = [];
+        grid.TabIndex = 0;
         Free(grid);
     }
 

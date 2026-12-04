@@ -105,6 +105,15 @@
                     <HeaderedContentControl Header="Auto mode" Tag="Sorts new desktop files a few seconds after they appear. Folders and unfinished downloads stay." Margin="0,14,0,0">
                         <CheckBox x:Name="AutoMode" Click="AutoMode_Click"/>
                     </HeaderedContentControl>
+                    <HeaderedContentControl Header="Installed games" Tag="A grid with your games from Steam, Epic, EA, GOG, Ubisoft, Xbox and more. It updates itself.">
+                        <CheckBox x:Name="InstalledGames" Click="InstalledGames_Click"/>
+                    </HeaderedContentControl>
+                    <HeaderedContentControl Header="Recent files" Tag="A grid with the newest files from Downloads, Documents, Pictures and Videos.">
+                        <CheckBox x:Name="RecentFiles" Click="RecentFiles_Click"/>
+                    </HeaderedContentControl>
+                    <HeaderedContentControl Header="Screenshots" Tag="A grid with your screenshots, newest first.">
+                        <CheckBox x:Name="Screenshots" Click="Screenshots_Click"/>
+                    </HeaderedContentControl>
                     <TextBlock Text="What goes where" Style="{StaticResource Section}"/>
                     <StackPanel x:Name="CategoryRows"/>
                     <TextBlock Text="Saved layouts" Style="{StaticResource Section}"/>
@@ -147,6 +156,7 @@
                     <HeaderedContentControl Header="Open with a single click"><CheckBox x:Name="SingleClick" Click="Behavior_Click"/></HeaderedContentControl>
                     <HeaderedContentControl Header="Click to open docked grids" Tag="Otherwise they open when you point at them."><CheckBox x:Name="ClickToOpen" Click="Behavior_Click"/></HeaderedContentControl>
                     <HeaderedContentControl Header="Folder grids start over" Tag="They go back to their first folder when you move the mouse away."><CheckBox x:Name="FolderHome" Click="Behavior_Click"/></HeaderedContentControl>
+                    <HeaderedContentControl Header="Show the Recycle Bin on the desktop"><CheckBox x:Name="RecycleBin" Click="RecycleBin_Click"/></HeaderedContentControl>
                     <HeaderedContentControl Header="Lock grids" Tag="Grids can't be moved or resized by accident."><CheckBox x:Name="LockGrids" Click="Lock_Click"/></HeaderedContentControl>
                     <HeaderedContentControl Header="Notifications" Tag="Shows how to bring things back after you hide them, and tells you when something fails.">
                         <CheckBox x:Name="Notifications" Click="Notifications_Click"/>
