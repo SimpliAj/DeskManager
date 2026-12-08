@@ -67,12 +67,13 @@ public class GridManager
         _actions = new()
         {
             ["peek"]   = ("Bring grids in front of your windows", "Ctrl+Alt+Space", TogglePeek),
-            ["search"] = ("Search your grids", "Ctrl+Alt+F", () => SearchRequested?.Invoke()),
+            ["search"] = ("Open the overview", "Ctrl+Alt+F", () => SearchRequested?.Invoke()),
             ["hide"]   = ("Hide or show grids and icons", "", ToggleAll),
+            ["grids"]  = ("Hide or show grids", "", ToggleGrids),
             ["roll"]   = ("Roll up or open all grids", "", ToggleRollUp),
             ["space"]  = ("Next space", "", NextSpace),
             ["privacy"] = ("Turn privacy mode on or off", "", () => SetPrivacy(!Config.Privacy)),
-            ["bin"]    = ("Hide or show the Recycle Bin", "Ctrl+Alt+Shift+B", () => ShowRecycleBin(!RecycleBin.Shown)),
+            ["bin"]    = ("Hide or show the Recycle Bin", "Ctrl+Alt+Shift+B", () => ShowRecycleBin(!RecycleBin.Shown || !Win32Helper.DesktopIconsShown)),
             ["grid"]   = ("New grid", "", () => CreateGrid()),
         };
     }
@@ -330,6 +331,11 @@ public class GridManager
             SaveSoon();
         }
         RecycleBin.Shown = show;
+        if (show && !Win32Helper.DesktopIconsShown)
+        {
+            IconsVisible = true;
+            Win32Helper.ShowDesktopIcons(IconsShown);
+        }
         RecycleBinChanged?.Invoke();
 
         // Windows takes a moment to add the icon.
@@ -348,6 +354,12 @@ public class GridManager
         bool show = !GridsVisible;
         SetVisible(show, show);
         if (!show) Notify("Grids and desktop icons are hidden. Ctrl + double-click the desktop to bring them back.");
+    }
+
+    public void ToggleGrids()
+    {
+        SetVisible(!GridsVisible, IconsVisible);
+        if (!GridsVisible) Notify("Grids are hidden. Press the shortcut again to bring them back.");
     }
 
     public void ToggleDesktopIcons()

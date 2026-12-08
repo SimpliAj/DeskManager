@@ -40,6 +40,20 @@ public class AppConfig
     public bool InstallUpdates { get; set; }
     public string SkippedVersion { get; set; } = "";
     public string LastVersion { get; set; } = "";
+
+    public OverviewConfig Overview { get; set; } = new();
+}
+
+public class OverviewConfig
+{
+    public bool Names { get; set; } = true;
+    /// S, M or L.
+    public string IconSize { get; set; } = "M";
+    public bool Tiles { get; set; } = true;
+    public bool ShowEmpty { get; set; }
+    public bool CloseAfterOpen { get; set; } = true;
+    /// Ids of grids left out of the overview.
+    public List<string> HiddenGrids { get; set; } = [];
 }
 
 public class SpaceData

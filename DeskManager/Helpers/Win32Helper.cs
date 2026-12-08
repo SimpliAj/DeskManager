@@ -109,6 +109,34 @@ public static class Win32Helper
     public static void SetLayer(IntPtr hwnd, IntPtr after) =>
         SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
+    /// Blurs what is behind the window and tints it. Rounded corners on Windows 11.
+    public static void Acrylic(IntPtr hwnd, System.Windows.Media.Color tint)
+    {
+        int dark = 1, backdrop = 3, round = 2;
+        DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
+        DwmSetWindowAttribute(hwnd, 33, ref round, 4);
+        if (DwmSetWindowAttribute(hwnd, 38, ref backdrop, 4) == 0) return; // Windows 11 draws the glass itself
+
+        var accent = new AccentPolicy { State = 4, Flags = 2, Color = (uint)(tint.A << 24 | tint.B << 16 | tint.G << 8 | tint.R) };
+        int size = Marshal.SizeOf(accent);
+        var data = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(accent, data, false);
+            var attribute = new CompositionAttribute { Attribute = 19, Data = data, Size = size };
+            SetWindowCompositionAttribute(hwnd, ref attribute);
+        }
+        finally { Marshal.FreeHGlobal(data); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentPolicy { public int State, Flags; public uint Color; public int Animation; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CompositionAttribute { public int Attribute; public IntPtr Data; public int Size; }
+
+    [DllImport("user32.dll")] private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref CompositionAttribute data);
+
     public static void DarkTitleBar(IntPtr hwnd)
     {
         int on = 1, caption = 0x25211D; // BGR of the Ground color
@@ -140,12 +168,14 @@ public static class Win32Helper
         return view;
     }
 
+    private static IntPtr DesktopIcons() =>
+        DesktopView() is var view && view != IntPtr.Zero ? FindWindowEx(view, IntPtr.Zero, "SysListView32", null) : IntPtr.Zero;
+
+    public static bool DesktopIconsShown => IsWindowVisible(DesktopIcons());
+
     public static void ShowDesktopIcons(bool show)
     {
-        var view = DesktopView();
-        if (view == IntPtr.Zero) return;
-
-        var icons = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
+        var icons = DesktopIcons();
         if (icons != IntPtr.Zero) ShowWindow(icons, show ? 5 : 0);
     }
 

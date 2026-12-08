@@ -14,6 +14,6 @@
     <Using Include="System.IO" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="..\DeskManager\Models\*.cs;..\DeskManager\Services\ItemStorage.cs;..\DeskManager\Services\GridTabs.cs;..\DeskManager\Services\GridContent.cs;..\DeskManager\Services\ConfigManager.cs;..\DeskManager\Services\Organizer.cs;..\DeskManager\Services\LayoutStore.cs;..\DeskManager\Services\ReleaseInfo.cs;..\DeskManager\Services\GameFinder.cs;..\DeskManager\Services\SessionFinder.cs;..\DeskManager\Services\ClaudeUsage.cs" LinkBase="App" />
+    <Compile Include="..\DeskManager\Models\*.cs;..\DeskManager\Services\ItemStorage.cs;..\DeskManager\Services\GridTabs.cs;..\DeskManager\Services\GridContent.cs;..\DeskManager\Services\ConfigManager.cs;..\DeskManager\Services\Organizer.cs;..\DeskManager\Services\LayoutStore.cs;..\DeskManager\Services\ReleaseInfo.cs;..\DeskManager\Services\GameFinder.cs;..\DeskManager\Services\SessionFinder.cs;..\DeskManager\Services\ClaudeUsage.cs;..\DeskManager\Services\Overview.cs" LinkBase="App" />
   </ItemGroup>
 </Project>

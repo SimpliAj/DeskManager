@@ -15,7 +15,7 @@
 - **AI sessions:** continue your Claude Code and Codex sessions from the desktop, and see your Claude usage limits and when they reset
 - **Docking:** drag a grid to any screen edge and it folds into a slim bar that opens when you point at it. Click its arrow to keep it open, double-click for all grids
 - **Tabs:** drop one grid's title bar on another to combine them, drag the tabs into any order and give them a color or an icon
-- **Search:** Ctrl + Alt + F finds anything in your grids
+- **Overview:** Ctrl + Alt + F shows everything in your grids in one window and finds anything as you type
 - **Peek:** Ctrl + Alt + Space brings all grids in front of your windows
 - **Folder grids:** show any folder on the desktop, search its subfolders and drop files in to move them there
 - **Privacy mode:** hides names and icons until you point at a grid

@@ -17,7 +17,7 @@ public partial class App : Application
     private DesktopDrawService? _drawService;
     private WinForms.NotifyIcon? _tray;
     private SettingsWindow? _settings;
-    private SearchWindow? _search;
+    private OverviewWindow? _overview;
     private UpdateWindow? _updateWindow;
     private List<ReleaseInfo> _updates = [];
     private DateTime _lastUpdateCheck;
@@ -69,12 +69,13 @@ public partial class App : Application
         _tray!.Visible = testDir == null; // a test copy next to the real one would only confuse
         _manager.Notified += text => { if (_manager.Config.NotificationsEnabled) ShowBalloon(text, isUpdate: false); };
         _manager.SettingsRequested += OpenSettings;
-        _manager.SearchRequested += ToggleSearch;
+        _manager.SearchRequested += ToggleOverview;
         _manager.Start();
 
         _drawService = new DesktopDrawService();
         _drawService.GridDrawn += rect => _manager.CreateGrid(rect);
         _drawService.MouseDown += _manager.OnMouseDown;
+        _drawService.MouseDown += point => { if (_overview?.Contains(point) == false) _overview.Close(); };
         _drawService.LeftDoubleClicked += _manager.ToggleAll;
         _drawService.RightDoubleClicked += _manager.ToggleDesktopIcons;
 
@@ -112,7 +113,7 @@ public partial class App : Application
             menu.Items.Add(new Separator());
         }
         menu.Add("New grid", () => manager.CreateGrid(), "\uE710");
-        menu.Add("Search", ToggleSearch, "\uE721");
+        menu.Add("Overview", ToggleOverview, "\uE80A");
         menu.Add(manager.GridsVisible ? "Hide grids and icons" : "Show grids and icons", manager.ToggleAll, manager.GridsVisible ? "\uED1A" : "\uE7B3");
 
         var spaces = menu.Add("Spaces", glyph: "\uE737");
@@ -128,12 +129,12 @@ public partial class App : Application
         menu.Open();
     }
 
-    private void ToggleSearch()
+    private void ToggleOverview()
     {
-        if (_search != null) { _search.Close(); return; }
-        _search = new SearchWindow(_manager!);
-        _search.Closed += (_, _) => _search = null;
-        _search.Show();
+        if (_overview != null) { _overview.Close(); return; }
+        _overview = new OverviewWindow(_manager!);
+        _overview.Closed += (_, _) => _overview = null;
+        _overview.Show();
     }
 
     // ─── Updates ────────────────────────────────────────────────────────────
