@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using DeskManager.Helpers;
@@ -20,7 +21,8 @@ public class DesktopDrawService : IDisposable
     private const int MinSize = 60;
 
     private readonly MouseProc _proc; // kept alive for the native hook
-    private readonly IntPtr _hook;
+    private IntPtr _hook;
+    private Dispatcher? _hookDispatcher;
     private readonly DrawingOverlay _overlay = new();
     private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
     private bool _drawing;
@@ -35,7 +37,19 @@ public class DesktopDrawService : IDisposable
     public DesktopDrawService()
     {
         _proc = OnMouse;
-        _hook = SetWindowsHookEx(14, _proc, GetModuleHandle(null), 0);
+        // Windows sends every mouse move through this hook and waits for it, so it must not share a thread
+        // with the UI: whenever the UI was busy, the pointer stuttered in all programs.
+        using var ready = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            _hookDispatcher = Dispatcher.CurrentDispatcher;
+            _hook = SetWindowsHookEx(14, _proc, GetModuleHandle(null), 0);
+            ready.Set();
+            Dispatcher.Run();
+            UnhookWindowsHookEx(_hook);
+        }) { IsBackground = true, Name = "Mouse hook", Priority = ThreadPriority.Highest };
+        thread.Start();
+        ready.Wait();
     }
 
     private IntPtr OnMouse(int code, IntPtr wParam, IntPtr lParam)
@@ -91,5 +105,5 @@ public class DesktopDrawService : IDisposable
         return isDouble;
     }
 
-    public void Dispose() => UnhookWindowsHookEx(_hook);
+    public void Dispose() => _hookDispatcher?.BeginInvokeShutdown(DispatcherPriority.Send);
 }
