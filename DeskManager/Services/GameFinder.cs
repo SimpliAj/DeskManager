@@ -62,6 +62,20 @@ public static class GameFinder
         return changed;
     }
 
+    /// Shortcuts made while the icon was unknown get it later. Returns true if something changed.
+    public static bool AddMissingIcons(SpaceData space, Dictionary<string, List<Game>> found, Func<Game, string?> makeShortcut)
+    {
+        bool changed = false;
+        var installed = found.Values.SelectMany(g => g).ToDictionary(g => g.Id);
+        foreach (var item in space.Grids.SelectMany(g => g.Items))
+        {
+            if (item.Game == null || item.OriginalPath != null || !item.Path.EndsWith(".url", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!installed.TryGetValue(item.Game, out var game) || !File.Exists(game.Icon) || !File.Exists(item.Path)) continue;
+            if (!File.ReadAllText(item.Path).Contains("IconFile=")) changed |= makeShortcut(game) != null;
+        }
+        return changed;
+    }
+
     /// Someone's own shortcut to a game takes the place of the one DeskManager made.
     public static bool Replace(GridData grid, string path, string? stored)
     {
@@ -117,18 +131,19 @@ public static class GameFinder
         var manifests = Regex.Matches(File.ReadAllText(libraries), "\"path\"\\s+\"(.+?)\"")
             .Select(m => Path.Combine(m.Groups[1].Value.Replace(@"\\", @"\"), "steamapps")).Where(Directory.Exists)
             .SelectMany(d => Directory.GetFiles(d, "appmanifest_*.acf")).Select(File.ReadAllText).ToList();
-        var apps = SteamApps(Path.Combine(dir, "appcache", "appinfo.vdf"), manifests.Select(m => Value(m, "appid")).ToHashSet());
+        var apps = SteamApps(Path.Combine(dir, "appcache"), manifests.Select(m => Value(m, "appid")).ToHashSet());
 
         var played = SteamPlayTimes(dir);
         foreach (var manifest in manifests)
         {
             var id = Value(manifest, "appid");
-            var (type, icon) = apps.GetValueOrDefault(id, ("game", ""));
+            bool listed = apps.TryGetValue(id, out var app);
+            var (type, icon) = listed ? app : ("game", "");
             if (type.ToLowerInvariant() is not ("game" or "demo")) continue; // Steam also has software
             _ = int.TryParse(Value(manifest, "StateFlags"), out int state);
             bool known = played.TryGetValue(id, out var play);
             yield return new Game(id, Value(manifest, "name"), $"steam://rungameid/{id}",
-                Icon: icon == "" ? "" : Path.Combine(dir, "steam", "games", icon + ".ico"), Ready: (state & 4) != 0,
+                Icon: icon == "" ? "" : Path.Combine(dir, "steam", "games", icon + ".ico"), Ready: listed && (state & 4) != 0,
                 LastPlayed: known ? play.Last : null, Minutes: play.Minutes);
         }
 
@@ -151,15 +166,24 @@ public static class GameFinder
     }
 
     /// Steam's own list says what is a game and what is a tool, and knows the icons.
-    private static Dictionary<string, (string Type, string Icon)> SteamApps(string file, HashSet<string> ids)
+    private static Dictionary<string, (string Type, string Icon)> SteamApps(string appcache, HashSet<string> ids)
     {
         var apps = new Dictionary<string, (string, string)>();
-        if (!File.Exists(file)) return apps;
+        var split = Path.Combine(appcache, "appinfo"); // 256 files since December 2026, before that a single one
+        foreach (var file in Directory.Exists(split) ? Directory.GetFiles(split, "*.vdf") : [Path.Combine(appcache, "appinfo.vdf")])
+            if (File.Exists(file)) ReadSteamApps(file, ids, apps);
+        return apps;
+    }
+
+    private static void ReadSteamApps(string file, HashSet<string> ids, Dictionary<string, (string, string)> apps)
+    {
         try
         {
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new BinaryReader(stream);
-            if (reader.ReadUInt32() != 0x07564429) return apps; // another format: everything counts as a game
+            var format = reader.ReadUInt32();
+            if (format == 0x0756442A) { ReadSplitFile(); return; }
+            if (format != 0x07564429) return;
             reader.ReadUInt32();
             long keysAt = reader.ReadInt64();
             stream.Position = keysAt;
@@ -173,31 +197,65 @@ public static class GameFinder
                 if (ids.Contains(id.ToString()))
                 {
                     stream.Position += 60; // checksums
-                    string type = "game", icon = "";
-                    ReadValues("");
-                    apps[id.ToString()] = (type, icon);
+                    ReadApp(id, keys);
+                }
+                stream.Position = end;
+            }
 
-                    void ReadValues(string parent)
+            // Header, index (app, position and size of its data, length of the rest), key names, data.
+            void ReadSplitFile()
+            {
+                if (reader.ReadUInt32() != 1) return;
+                stream.Position += 8;
+                int count = reader.ReadInt32(), indexSize = reader.ReadInt32(), keyCount = reader.ReadInt32(), keysSize = reader.ReadInt32();
+                stream.Position += 12;
+                long keysStart = stream.Position + indexSize;
+                var wanted = new List<(uint Id, uint At)>();
+                for (int i = 0; i < count; i++)
+                {
+                    uint id = reader.ReadUInt32(), at = reader.ReadUInt32();
+                    reader.ReadUInt32();
+                    uint rest = reader.ReadUInt32();
+                    stream.Position += rest;
+                    if (ids.Contains(id.ToString())) wanted.Add((id, at));
+                }
+                if (wanted.Count == 0) return;
+
+                stream.Position = keysStart;
+                var names = new string[keyCount];
+                for (int i = 0; i < names.Length; i++) names[i] = Text();
+                foreach (var (id, at) in wanted)
+                {
+                    stream.Position = keysStart + keysSize + at + 20; // checksum
+                    ReadApp(id, names);
+                }
+            }
+
+            void ReadApp(uint id, string[] names)
+            {
+                string type = "game", icon = "";
+                ReadValues("");
+                apps[id.ToString()] = (type, icon);
+
+                void ReadValues(string parent)
+                {
+                    while (reader.ReadByte() is not 8 and var kind)
                     {
-                        while (reader.ReadByte() is not 8 and var kind)
+                        var key = names[reader.ReadInt32()].ToLowerInvariant();
+                        switch (kind)
                         {
-                            var key = keys[reader.ReadInt32()].ToLowerInvariant();
-                            switch (kind)
-                            {
-                                case 0: ReadValues($"{parent}/{key}"); break;
-                                case 1:
-                                    var value = Text();
-                                    if (parent == "/appinfo/common" && key == "type") type = value;
-                                    if (parent == "/appinfo/common" && key == "clienticon") icon = value;
-                                    break;
-                                case 2: reader.ReadInt32(); break;
-                                case 7: reader.ReadInt64(); break;
-                                default: throw new InvalidDataException();
-                            }
+                            case 0: ReadValues($"{parent}/{key}"); break;
+                            case 1:
+                                var value = Text();
+                                if (parent == "/appinfo/common" && key == "type") type = value;
+                                if (parent == "/appinfo/common" && key == "clienticon") icon = value;
+                                break;
+                            case 2: reader.ReadInt32(); break;
+                            case 7: reader.ReadInt64(); break;
+                            default: throw new InvalidDataException();
                         }
                     }
                 }
-                stream.Position = end;
             }
 
             string Text()
@@ -208,7 +266,6 @@ public static class GameFinder
             }
         }
         catch (Exception e) when (e is InvalidDataException or IndexOutOfRangeException) { }
-        return apps;
     }
 
     // ─── Epic ───────────────────────────────────────────────────────────────

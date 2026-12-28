@@ -576,7 +576,8 @@ public class GridManager
         if (GamesGrid == null) return;
         var (found, running) = await Task.Run(() => (GameFinder.Find(), Win32Helper.RunningPrograms()));
         if (_closed) return;
-        bool changed = GameFinder.Update(ActiveSpace, found, game => Shortcut.Create(game, Path.Combine(DataDir, "Games", game.Id.Split(':')[0])));
+        string? MakeShortcut(Game game) => Shortcut.Create(game, Path.Combine(DataDir, "Games", game.Id.Split(':')[0]));
+        bool changed = GameFinder.Update(ActiveSpace, found, MakeShortcut) | GameFinder.AddMissingIcons(ActiveSpace, found, MakeShortcut);
         bool played = GameFinder.UpdatePlayTime(ActiveSpace, found, running);
         if (changed || played) SyncWindows();
     }

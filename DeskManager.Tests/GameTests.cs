@@ -55,7 +55,66 @@ public class GameTests : TempDirTest
         Write(apps, "libraryfolders.vdf", $"\"0\" {{ \"path\"\t\t\"{Root.Replace(@"\", @"\\")}\" }} \"1\" {{ \"path\" \"Q:\\\\gone\" }}");
         Write(apps, "appmanifest_5.acf", "\"AppState\" { \"appid\" \"5\" \"name\" \"Fish\" \"StateFlags\" \"4\" }");
         var game = Assert.Single(GameFinder.Steam(Root));
-        Assert.Equal(("5", "Fish", "steam://rungameid/5", true), (game.Id, game.Name, game.Target, game.Ready));
+        // Without Steam's app list nobody knows whether it is a game: kept if it is there, but not added.
+        Assert.Equal(("5", "Fish", "steam://rungameid/5", false), (game.Id, game.Name, game.Target, game.Ready));
+    }
+
+    /// Since December 2026 Steam splits its app list into 256 files.
+    [Fact]
+    public void Reads_the_split_app_list_of_steam()
+    {
+        var apps = Dir("steamapps");
+        Write(apps, "libraryfolders.vdf", $"\"0\" {{ \"path\" \"{Root.Replace(@"\", @"\\")}\" }}");
+        foreach (var (id, name) in new[] { (5, "Fish"), (6, "Blender"), (7, "Unknown") })
+            Write(apps, $"appmanifest_{id}.acf", $"\"AppState\" {{ \"appid\" \"{id}\" \"name\" \"{name}\" \"StateFlags\" \"4\" }}");
+        var list = Dir("appcache/appinfo");
+        File.WriteAllBytes(Path.Combine(list, "appinfo_00.vdf"), AppList((9, "Game", "x", 68), (5, "Game", "abc", 64)));
+        File.WriteAllBytes(Path.Combine(list, "appinfo_01.vdf"), AppList((6, "Application", "def", 64)));
+        File.WriteAllBytes(Path.Combine(list, "appinfo_02.vdf"), AppList());
+
+        var games = GameFinder.Steam(Root).ToDictionary(g => g.Name);
+        Assert.Equal(["Fish", "Unknown"], games.Keys.Order());
+        Assert.Equal((Path.Combine(Root, "steam", "games", "abc.ico"), true), (games["Fish"].Icon, games["Fish"].Ready));
+        Assert.False(games["Unknown"].Ready);
+    }
+
+    private static byte[] AppList(params (int Id, string Type, string Icon, int Extra)[] apps)
+    {
+        var keys = System.Text.Encoding.UTF8.GetBytes("appinfo\0common\0type\0clienticon\0");
+        using MemoryStream index = new(), data = new(), all = new();
+        using BinaryWriter i = new(index), d = new(data), a = new(all);
+        foreach (var (id, type, icon, rest) in apps)
+        {
+            int start = (int)data.Length;
+            d.Write(new byte[20]); // checksum
+            d.Write((byte)0); d.Write(0); d.Write((byte)0); d.Write(1);
+            foreach (var (key, value) in new[] { (2, type), (3, icon) })
+            {
+                d.Write((byte)1); d.Write(key); d.Write(System.Text.Encoding.UTF8.GetBytes(value + "\0"));
+            }
+            d.Write([8, 8, 8]); d.Flush();
+            i.Write(id); i.Write(start); i.Write((int)data.Length - start); i.Write(rest); i.Write(new byte[rest]); i.Flush();
+        }
+        foreach (int n in new[] { 0x0756442A, 1, 0, 256, apps.Length, (int)index.Length, 4, keys.Length, (int)data.Length, 0, 0 }) a.Write(n);
+        a.Write(index.ToArray()); a.Write(keys); a.Write(data.ToArray()); a.Flush();
+        return all.ToArray();
+    }
+
+    [Fact]
+    public void Adds_a_missing_icon_to_shortcuts_made_earlier()
+    {
+        Write(Root, "A.url", "[InternetShortcut]\r\nURL=steam://rungameid/1\r\n");
+        Write(Root, "B.url", "[InternetShortcut]\r\nURL=steam://rungameid/2\r\nIconFile=b.ico\r\n");
+        Write(Root, "a.ico", "");
+        IconItemData Item(int id, string file, string? original = null) => new() { Game = $"steam:{id}", Path = Path.Combine(Root, file), OriginalPath = original };
+        var space = new SpaceData { Grids = [new GridData { Items = [Item(1, "A.url"), Item(2, "B.url"), Item(3, "A.url", "own")] }] };
+        var icon = Path.Combine(Root, "a.ico");
+        var found = Found(Steam(1, "A") with { Icon = icon }, Steam(2, "B") with { Icon = icon }, Steam(3, "C") with { Icon = icon });
+
+        List<string> made = [];
+        Assert.True(GameFinder.AddMissingIcons(space, found, g => { made.Add(g.Id); return "x"; }));
+        Assert.Equal(["steam:1"], made);
+        Assert.False(GameFinder.AddMissingIcons(space, Found(Steam(1, "A") with { Icon = "gone.ico" }), g => "x"));
     }
 
     [Fact]
